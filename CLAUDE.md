@@ -19,11 +19,18 @@ AutoReport/
 │   ├── generate_history_dashboard.py # 히스토리 대시보드
 │   ├── design_system.py              # 공유 CSS 디자인 시스템 (SSoT)
 │   ├── startup_projects.json         # 모니터링 대상 프로젝트 설정
+│   ├── hub_routes.py                 # 킴스 허브(/hub) 화면·API + Jira 변경 승인 큐
+│   ├── refresh_schedule.py           # LLM 없는 Jira 일정 스냅샷(reports/schedule/tasks.json)
+│   ├── portal_sync.py                # 폰·워치 승인 포털 ↔ PC 승인 큐 동기화 (jira_proxy 안 스레드)
+│   ├── setup_portal.py / .cmd        # Cloudflare 포털 배포 도우미 (로그인·D1·시크릿·텔레그램)
+│   ├── build_portal_assets.py        # design_system → cloudflare/portal/src/head.js 생성
+│   ├── notify.py                     # ntfy 푸시 (NTFY_TOPIC 없으면 no-op)
 │   └── mcp/
 │       └── autoreport_mcp_server.py  # MCP 서버 (Claude Code 연동)
 ├── workflow/
 │   └── llm_adapters.py               # LLM 어댑터 (Gemini/OpenAI/Anthropic)
 ├── config.py                          # OAI_CONFIG_LIST 로더
+├── cloudflare/portal/                 # 폰 승인 포털 Worker (D1, 테스트: npm test)
 ├── reports/                           # 생성된 리포트 (gitignored)
 ├── .claude/
 │   ├── agents/                        # 에이전트 역할 정의
@@ -45,6 +52,8 @@ AutoReport/
 - 인라인 CSS 추가 금지 — `design_system.py`가 CSS의 **Single Source of Truth**
 - 하드코딩 색상 금지 — CSS 변수(`var(--ink)`, `var(--accent)`) 사용
 - 새 스타일이 필요하면 `design_system.py`에 추가 후 HTML에서 클래스로 참조
+- 킴스 허브·폰 포털은 `HUB_CSS`/`PORTAL_CSS`의 `--ops-*` 토큰과 `ops_head()`(IBM Plex Sans KR)를 쓴다. 포털 CSS를 바꾸면 `python scripts/build_portal_assets.py` 로 head.js 재생성
+- jira_proxy 는 cp949 콘솔에서도 죽지 않게 시작 출력은 ASCII 로 둔다
 
 ### generate_periodic_reports.py 함수 맵
 | 함수 | 라인 | 설명 |
@@ -62,6 +71,60 @@ AutoReport/
 | `ask_gemini_for_sections()` | L903 | Gemini AI 호출 |
 | `generate_document()` | L1305 | 문서 생성 오케스트레이터 |
 | `main()` | L2424 | 엔트리포인트 |
+
+### 킴스 허브 확장 (2026-12)
+- **Gemini 모델 (사용자 결정, 2026-12-11 11시)**: 기본 일은 `gemini-3.5-flash-lite`, 추론이 필요하면서 꼭 API 를 써야 할 때(Claude 대기열이 기한 안에 못 한 일의 대체, `claude_jobs.run_fallback`)만 `gemini-4-hydrogen`. `scripts/llm_models.py` 의 `gemini_config(kind)`/`generate(kind, prompt)` 로만 부른다. `.env` `LLM_GEMINI_BASIC_MODEL`, `LLM_GEMINI_REASONING_MODEL`. gemini-3.8-flash-lite-tts 는 음성 출력 전용이라 쓰지 않는다
+- **LLM 분담 (Release_claude 기준, 2026-12-11)**: Gemini 는 `gemini-3.5-flash-lite` 하나(OAI_CONFIG_LIST 중 `LLM_GEMINI_PREFERRED_SUBSTRING` 우선). 생각이 필요한 일(문서 초안 다듬기, 주간보고 요약, 애매한 메일 판단, 회신 초안)은 `scripts/claude_jobs.py` 대기열 → Claude 예약 작업(평일 08:40·12:40·17:40)이 처리, 6~24시간 안에 안 되면 Gemini 대체. 화면 조작은 Claude
+- `scripts/daily_brief.py` 아침 브리핑(08시 이후 1회)·저녁 마무리(18시 이후 1회), ntfy, LLM 없음
+- `scripts/leave_ledger.py` 근태 원장(reports/leave/records.json), `GET/POST /api/leave`, 허브 상태 줄 "연차" → 연간 달력 창
+- `scripts/hub_command.py` 명령 칸 해석(규칙), `/api/command/parse`·`/api/command`(토큰) → reports/commands/queue.json → 메일 확장이 근태신청서 기입
+- 근태 결재자(2026-12-14): `hub_command.parse_approvers` 가 "결재 이류환, 이영우 상무", "1차 이류환 2차 이영우", "결재자는 ○○ 책임, ○○ 상무로" 를 intent.approvers(최대 2명, 1차·2차 순서, 이름 뒤 직급·부서는 동명이인 구분용)로 뽑고, 사유·장소 해석 전에 그 부분을 뺀다. 세 글자 이름은 조사를 떼지 않음(지은·하은 보호). 허브 Gemini `fill_attendance` 에 approvers(쉼표 문자열). `queue_command` 가 approvers 를 넘기고, 메일 확장(v0.30.0~)이 신청서를 채운 뒤 결재라인 지정 창에서 넣는다.
+- `scripts/task_progress.py` 일정 대비 커밋 근거(10분 캐시, reports/schedule/progress.json) → 오늘 할 일 목록에 표시
+- `scripts/doc_drafts.py` 문서 산출물 작업의 초안(reports/drafts/<키>.md), `/hub/draft/<키>`
+- `scripts/doc_registry.py` 문서 기록부(로컬 경로, Cloudflare 경로, 작성자 me/claude/together, 수정 히스토리와 판별 사본), `/api/docs`, `/hub/doc/<id>?v=<판>`
+- `scripts/mcp/hub_tools.py` MCP 도구: hub_status, list_approvals, propose_jira_change(승인 큐만), get_activity, get_weekly_digest, generate_weekly_digest, refresh_schedule
+- `.env`: `LEAVE_ANNUAL_DAYS`(총 연차), `LEAVE_SLOT_TIMES`(근무 시간 덮어쓰기)
+
+### 리포트 화면·밝기 전환 (2026-12-11)
+- 허브의 "리포트" 단추는 `/hub/report` (`scripts/report_view.py`). 열 때마다 git 에서 오늘·이번 주·이번 달 커밋, 바뀐 파일·줄, 많이 바뀐 폴더, 최근 커밋, 30일 커밋 흐름, 커밋 안 한 변경, 프로젝트별 열린 Jira 작업을 계산한다 (LLM 없음, 기간별 5분 캐시, git 은 `--no-optional-locks`)
+- 옛 정적 대시보드(`/`, `/dashboard`, `/portfolio`)는 9월 이후 생성이 멈춰 허브(`/hub`)와 `/hub/report` 로 넘긴다. 옛 생성기의 "Jira 제안"은 허브 승인 대기와 폰 포털에서 뺐다 (`_portal_suggestions()` 는 빈 목록)
+- 프로젝트 건너뛰기: 리포트 화면의 "리포트에 넣기" 스위치 → `startup_projects.json` 의 `"report": false`. 리포트·주간보고·브리핑·옛 생성기에서 빠지고, 저녁 자동 커밋과 Jira 연동은 `"enabled"` 를 그대로 따른다. 저녁 자동 커밋만 빼려면 `"auto_commit": false` (GreencoreMaster: 경로 C:/Project/GreencoreMaster 로 고치고 자동 커밋 제외, 2026-12-11 사용자 결정)
+- 밝은/어두운 화면: `design_system.hub_head()` 가 저장된 선택(localStorage `opsTheme`, 없으면 OS 설정)을 첫 그림 전에 적용, `THEME_BUTTON` 으로 전환. 어두운 화면 토큰은 `OPS_DARK_TOKENS` 하나를 OS 설정·직접 선택 둘 다에 쓴다
+- 허브 머리글의 LLM 경고등은 자동화 상태와 겹쳐 뺐다. 오늘 할 일의 진척은 키 커밋이 없으면 "같은 기간 프로젝트 커밋 N건"을 보여 준다 (지연 판단은 키 커밋 기준)
+
+### 허브 챗 (2026-12-11)
+- 머리글 입력칸과 "챗" 단추(단축키 `/`)로 오른쪽 챗 창을 연다. 옛 명령 확인 카드는 챗으로 합쳤다. `scripts/hub_chat.py`, `POST /api/chat`(토큰), `POST /api/chat/(confirm|cancel)/<id>`, `GET /api/chat/history`, 기록은 reports/chat/
+- 순서: 규칙(근태, 할 일, 지연, 연차, 커밋 리포트, 승인 대기, 일정 새로고침, 주간보고, 폰 링크, 결재 문서) → 안 되면 Gemini(REST 함수 호출, gemini-3.5-flash-lite, temperature 1.0, 하루 토큰 예산·사용량 기록). Gemini 에는 제목·키·날짜·숫자만 보내고 메일 발췌는 보내지 않는다
+- Jira 반영, 근태신청서 기입, 메일 요청 처리, 프로젝트 설정 변경은 확인 카드(2시간 유효)를 눌러야 실행. 상신·결재 승인·메일 발송은 하지 않는다
+- 그룹웨어 일(메일함 요약, 메일 초안, 확장 일정 CRUD, 메일함 이동, 메일 전체 기록)은 명령 대기열 `gw_chat` → 메일 확장 v0.29.0 `runHubChat()`이 그룹웨어 탭에서 확장 챗 엔진으로 처리 → `result.text` 를 허브가 챗에 표시(`GET /api/commands/<id>` 4초 간격, 4분까지)
+- 그룹웨어 결재 문서 목록: 메일 확장이 `POST /api/gw/docs`(홈 결재함 eap126A04, 시행문서 eap105A04) → reports/gw/
+- "Claude에 맡기기"(`ask_claude`)는 Claude 대기열 `chat_request` 로 쌓여 예약 작업이 reports/claude_jobs/results/ 에 결과를 쓴다
+
+### 마감 위험 경보·PC 생존 신호 (2026-12-11)
+- `scripts/deadline_risk.py`: 마감 2근무일 안 + 최근 7일 이슈 키 커밋·메일·일정 활동 없음 → 근무일 09시 이후 하루 1회 ntfy, 허브 오늘 할 일 "마감 위험", 챗 "마감 위험". run_schedule_refresh.ps1 에서 `--auto`
+- PC 생존 신호: 폰 포털 Worker `scheduled`(15분, wrangler.toml `[triggers]`)가 PC 동기화(`brief.at`)가 근무일 09:00~18:30 에 40분 넘게 없으면 ntfy(+텔레그램) 1회, 다시 연결되면 알림. 주말·공휴일·내 근태일은 PC 가 `brief.off_days` 로 보낸다. Worker 시크릿 `NTFY_TOPIC`(+`NTFY_SERVER`)은 `scripts/set_portal_ntfy.cmd` 가 .env 에서 넣는다(로그 reports/schedule/portal_secret.log)
+- 폰 포털 배포: `scripts/deploy_portal.cmd`, 또는 허브 `POST /api/portal/deploy`(토큰, 두 스크립트만 실행) / `GET /api/portal/deploy`(로그). 배포는 사용자 승인 후에만
+- 회사 정책 확인 5개 항목: 사용자 확인 완료(2026-12-11, 모두 OK)
+
+### 통합 검색·인터랙티브 간트 (2026-12-11)
+- `scripts/hub_search.py`: 계획서 F2 를 sqlite-vec·임베딩 대신 SQLite FTS5(trigram) 전문 검색으로. 커밋(1년)·메일 기록·Jira·문서 기록부 본문·활동 기록(180일). 색인 reports/search/index.sqlite, 10분 지나면 찾을 때 다시 만듦. `GET /api/search?q=&source=`, 챗 "검색 X" / "X 찾아줘"(메일·커밋·문서·지라 낱말로 범위 좁힘), Gemini 도구 `search_all`(메일 미리보기·문서 발췌는 보내지 않음)
+- `scripts/annual_review.py`: 연말 성과 정리 초안. 올해 끝낸 Jira 작업(해결일 기준, 없으면 완료+갱신일 기준 읽기 조회), 리포트 대상 프로젝트별 월별 커밋, 연차·출장, 주간보고 수를 reports/review/<연도>-성과정리.md 로 쓰고 문서 기록부에 등록. 요약 문단 "(작성)"은 Claude 대기열 polish_draft(key review-<연도>, 24시간 뒤 Hydrogen 대체)가 채움. 챗 "연말 성과 정리 만들어줘" / Gemini 도구 `make_annual_review`
+- `scripts/meeting_notes.py`: 계획서 F1 회의 녹음 → 회의록. 녹음을 `reports/meetings/inbox`(환경변수 MEETING_INBOX 로 바꿀 수 있음)에 넣으면 Windows 기본 Python(WIN_PYTHON, faster-whisper 설치됨, 모델 WHISPER_MODEL 기본 small·CPU int8)으로 PC 안에서 전사해 `reports/meetings/<날짜>-<이름>.md` 를 만들고 문서 기록부에 등록, 녹음은 inbox/done 으로(실패는 inbox/failed). 오디오는 PyAV 로 직접 디코딩(faster-whisper 내장 디코더는 새 PyAV 의 metadata_errors 제거로 깨짐). 요약·액션 아이템은 Claude 대기열 meeting_notes 가 채우고 `meeting_notes.py actions <파일>` 로 김성수 몫만 허브 승인 대기(mail_requests, source=meeting)에 올림 → 사람이 "작업 만들기"를 눌러야 Jira 생성. 전사는 Gemini 로 보내지 않음(14일 뒤 skipped). 실행: 매시 run_schedule_refresh.ps1 이 inbox 에 녹음이 있으면 백그라운드 시작, 허브 `POST /api/meetings/setup|run`(토큰), `GET /api/meetings`, 챗 "회의 녹음 정리해줘"(설치 안 됐으면 설치부터)
+- 폰 포털 배포: 허브 `POST /api/portal/deploy` 는 set_portal_ntfy.cmd → deploy_portal.cmd 를 스레드에서 차례로 실행(cmd 따옴표 중첩 금지, 스크립트 끝 timeout 이 입력 없이 1 을 돌려주므로 종료 코드로 멈추지 않음). 결과는 reports/schedule/portal_secret.log·portal_deploy.log
+- 폰에서 질문(계획서 C4): 포털 "질문" 칸 → Worker `POST /api/portal/ask`(세션 필요, 분당 5건, 최근 20건을 D1 state "questions"에 보관)가 올라온 요약본(KPI·오늘 할 일)으로 바로 짧게 답하고, PC portal_sync 가 2분마다 동기화 응답의 questions 를 받아 `hub_chat.phone_reply`(읽기 전용 규칙만, Gemini 안 부름, 실행·그룹웨어 메일·근태 기입은 막고 PC 허브로 안내)로 답해 `POST /api/pc/answers` 로 돌려줌. 프로젝트 이름이 들어간 질문은 그 프로젝트의 커밋·열린 Jira 요약. 기록 reports/portal/questions.jsonl, 미리보기 `GET /api/chat/phone?q=`. 포털 화면 CSS 는 design_system.PORTAL_CSS → build_portal_assets.py 로 head.js 재생성
+- 위치 브리핑(계획서 D1~D4): Worker `POST /api/owntracks`(Basic 인증 OWNTRACKS_USER/PASS, .env 와 Worker 시크릿, set_portal_ntfy.cmd 가 함께 올림)가 OwnTracks transition(enter/leave)만 받고 좌표는 버림. 장소 이름 → `reports/portal/places.json`({"회사":"work","고객사":"프로젝트명"}, 회사·본사·사무실은 기본 work). 회사 도착=출근 브리핑+PC Jira 갱신 요청, 회사 떠남=퇴근 마무리(커밋 안 한 변경·다음 마감 3개), 고객사 도착=그 프로젝트 열린 Jira·최근 커밋. ntfy+텔레그램으로 보냄. PC portal_sync 가 동기화 응답의 places/inbox/requests 를 받아 활동 기록(type place/memo)·places.jsonl·mail_requests(source telegram)에 넣고 `POST /api/pc/taken` 으로 표시. 주간보고에 "현장·출장 기록", "퇴근 메모" 절
+- 텔레그램 봇(@pride_hub_kss_bot): "할 일: …" → 허브 승인 대기(작업 만들기 눌러야 Jira), 그 밖의 글 → 메모. /link, /status. 토큰은 Cloudflare 시크릿(setup_telegram.cmd = setup_portal.py --telegram)
+- 포털 `/metrics`: 30일 커밋·승인 처리·Gemini 토큰 막대(brief.metrics, PC 가 brief_extras 로 올림). E1(Sheets·Looker)·E2·E3·W5(Google Tasks)는 구글 계정 없이 포털·텔레그램으로 대체
+- 출장·방문 이동 시간 알림: 텔레그램 "일정: 12/15 14:00 장소, 주소"(방문·출장도 됨) → Worker 가 지오코딩(KAKAO_REST_KEY 있으면 카카오 로컬, 없으면 OSM Nominatim)해 state "visits" 에 저장, 장소 이름→좌표는 "destinations" 에 기억. 크론 5분마다 checkVisits: 출발 1시간 전(출발 시각 = 시작 − 이동 − 10분)과 출발 시각에 텔레그램·ntfy. 이동 시간은 카카오모빌리티(실시간 교통) 또는 OSRM 공개 서버×러시아워 보정(교통 미반영 추정). 출발지는 OwnTracks 의 가장 최근 위치 한 점(state "last_location", 덮어쓰기, 3시간 넘으면 안 씀, 6시간 넘으면 지움). "/일정" 목록, "일정 취소 xxxx". 주소 확정(12/13 배포 4b8ac3df, 챗·카카오·음성은 59dd2bdb): 등록 시 후보 최대 5개(카카오 로컬 또는 Nominatim+Photon)를 "N번으로 확정"(callback v:id:rev:n)·"N번 지도"(map.kakao.com/link/map) 버튼으로 보여 주고, 목록에 없으면 "주소: …"/"주소 abcd: …" 재검색 또는 텔레그램 위치·장소 첨부(역지오코딩)로 확정. 확정한 장소만 "destinations" 에 기억해 다음엔 바로 확정. 확정 전엔 1번 후보로 계산하고 알림에 그 사실을 적음, 위치를 아예 모르면 3시간 전에 한 번 "방문 주소 필요" 알림. 출발 알림엔 카카오맵 길찾기 버튼(map.kakao.com/link/to). 시험 test/visits.test.mjs
+- 허브 챗 하나로 (2026-12-13): 방문·약속 일정을 허브 챗·텔레그램·Gemini 어디서 넣어도 Worker "visits" 하나로. `hub_chat.canonical_visit` 가 "내일 오후 2시 그린코어 방문", "12/15 2시 반 화성 출장"(시각 있으면 방문 일정, 없으면 근태 출장), "약속: 12/20 19:00 친구, 강남역" 을 "일정: M/D HH:MM 장소, 주소" 로 바꿔 `visit_api` → Worker `POST /api/pc/visit`(PC 시크릿, action add/pick/address/list/cancel/kakao, add 에 notify=true 면 텔레그램으로 후보 버튼). 주소 후보는 확인 카드(visit_pick)로, "주소 abcd: …" 재검색, "방문 일정" 목록, "일정 취소 abcd", "카카오 연결". Gemini 도구 add_visit/list_visits/cancel_visit(카드)/kakao_calendar_status. 챗 글의 https 링크는 눌리게(카카오맵은 '카카오맵'). Worker 도 같은 자연어(naturalVisitText)를 텔레그램에서 받음. 폰 질문(phone_reply)은 일정을 만들지 않음
+- 텔레그램 질문(2026-12-13): 끝에 ? 또는 "질문/검색 …" 또는 짧은 조회 말(오늘 할 일, 지연, 연차…)은 메모가 아니라 C4 질문(via telegram) → PC phone_reply 답이 2분 안에 텔레그램으로. /help 로 명령 목록
+- 카카오 톡캘린더(2026-12-13): 확정한 방문 일정을 카카오톡 기본 캘린더에 장소·좌표와 함께 생성(주소 바꾸면 수정, 취소하면 삭제). 카카오는 앱이 만들지 않은 일정은 시간만 주므로 읽기는 안 함. 앱 키: Worker 시크릿 KAKAO_REST_KEY 또는 텔레그램 "/카카오키 키"(메시지 바로 지움, D1 "kakao_app"). 로그인: 텔레그램 /카카오 → 12시간 서명 링크 → /kakao/start → kauth(scope talk_calendar) → /kakao/callback → D1 "kakao_token"(접근 토큰 만료 5분 전 갱신, 리프레시 토큰은 25일 남으면 하루 한 번 미리 갱신, 끊기면 폰 알림 1회). 같은 키로 주소 검색·역지오코딩·카카오모빌리티 길찾기도 카카오로 바뀜. 시험 test/kakao.test.mjs
+  - 연결 완료(2026-12-14, Worker eca487ee): 카카오 앱 'AutoReport'(ID 1693217, 개인), 리다이렉트 URI 는 Default Rest API Key 화면에 등록, 동의항목 talk_calendar = '이용 중 동의'(검수 불필요). 클라이언트 시크릿이 기본 ON 이라 "/카카오키 REST키 시크릿" 두 값으로 받음(D1 kakao_app.client_secret, env.KAKAO_CLIENT_SECRET 우선). 순서가 바뀌면 KOE101. 토큰 scope 에 talk_calendar 가 없으면 일정 생성이 insufficient scopes — 허브 챗 '카카오 연결 상태'가 이 경우를 따로 알려 줌
+- 음성 메모(계획서 확장, 2026-12-13): 텔레그램 음성 → Worker inbox(kind voice, file_id) → PC portal_sync 가 `voice_memo.start` → Worker `POST /api/pc/telegram/file` 로 파일을 받아(PC 에 봇 토큰 불필요) Windows Python faster-whisper 로 받아 적고(`voice_memo.py transcribe`, 말로 한 '두 시', '십이월 십오일' 정리) 방문 일정(notify)·할 일(승인 대기)·메모로 나눔. 결과는 `POST /api/pc/telegram/send` 로 알림. 음성 파일은 받아 적은 뒤 지우고 글만 reports/voice/voice.jsonl. 시험 tests/test_voice_memo.py, test/voice.test.mjs
+- 회의 녹음 흐름(2026-12-14): 허브 챗·텔레그램 "회의: 12/15 14:00 설계 리뷰 (90분)" 또는 "내일 오후 2시 주간 회의"(길이: (90분)·1시간·~15:30, 기본 60분) → Worker visits(kind meeting, 장소 없으면 주소 검색 안 함). 약속(kind appt)은 이동 알림만, 방문·출장·미팅(kind visit)과 회의는 녹음 대상. 폰 전용 앱 android/recorder(자바, Gradle 없이 `scripts/build_recorder.py check|build|install` 이 SDK aapt2·javac·d8·zipalign·apksigner 로 빌드, 허브 `POST /api/meetings/recorder_check|recorder_install`, 서명 키 reports/android/recorder.jks)이 15분마다 `GET /api/phone/meetings`(OwnTracks Basic 계정, 제목·시각만)로 받아 시작 1분 전 정확 알람 → 앱 자체 알림 [녹음 시작|건너뛰기] → 투명 화면을 거쳐 마이크 포그라운드 서비스(안드로이드 14 백그라운드 마이크 제한 회피) → Recordings/Voice Recorder/회의_이름_날짜.m4a(최대 4시간) → 끝 시각에 [녹음 종료|계속 녹음]. 그 폴더를 Syncthing(폰 송신 전용, 공유 전 녹음 13개는 .stignore 로 제외)이 PC inbox 로 → meeting_notes 가 회의록 + 텔레그램에 제목·길이만 알림. 앱이 90분 넘게 안 부르면 Worker 가 시작 때 텔레그램으로 대신 알림(rec_note, state recorder_seen). MacroDroid 는 무료판 7일 연장·상업 라이선스 문제로 안 씀(설치했다 지움). 포털 68e0a39f 배포, 12/14 10:17 '녹음 시험'으로 알림→녹음→Syncthing→회의록→텔레그램까지 실제 확인(말소리 없으면 다른 알림)
+- 폰 adb 도구(phone_ctl, 2026-12-14): dump(화면 글자·좌표), packages, market(정해 둔 앱 Play 페이지), owntracks_region(설정 파일로 지역, 한글 이름 가능), rec_list/rec_ignore(Recordings 아래, 통화 녹음 폴더는 막음), battery_exempt. OwnTracks '회사' = 기흥테라타워 37.23135,127.07188 반경 200m. Syncthing 폰 ID RKPHFOS-…-FZ2SUQ3 승인은 `setup_syncthing.py accept <ID>`(허브 `POST /api/meetings/syncthing_accept`), 폰 Syncthing 은 배터리 절약 우선 끔·Wi-Fi 에서 실행
+- Syncthing(계획서 W7): setup_syncthing.py(허브 `POST /api/meetings/syncthing`, Windows Python)가 v2 를 %LOCALAPPDATA%\Programs\Syncthing 에 설치, 시작 프로그램 vbs 로 자동 시작, reports/meetings/inbox 를 받기 전용 폴더 meetings-inbox 로 등록(done/failed 무시). PC 기기 ID 는 reports/meetings/syncthing.json. GUI http://127.0.0.1:8384
+- 허브 간트 막대 끌기: 가운데=기간 옮기기, 오른쪽 끝=마감 바꾸기 → 확인 카드 → `POST /api/changes`(source gantt) → 승인 대기. Frappe Gantt 는 쓰지 않음
 
 ## 팀 에이전트 워크플로우
 
@@ -118,3 +181,74 @@ python scripts/generate_multi_project_reports.py
 # 자동 커밋 점검
 python scripts/auto_commit_push.py --dry-run
 ```
+
+## 킴스 허브 통합 앱 (2026-12-14)
+- 이름: "업무 허브" → **킴스 허브**. PC 허브 `/hub` 와 폰·웹 포털 `/` 이 같은 화면을 쓴다 (`scripts/kims_app.py`, CSS 는 `design_system.APP_CSS`).
+  - 기존 허브 화면은 `/hub/classic` (간트에서 날짜 끌어 바꾸기, 근태 신청 등), 기존 폰 포털은 포털 `/classic`.
+  - 화면: 홈(6칸 요약: 할 일·승인·다가오는 일정·메일·내 파일·프로젝트) / 캘린더(월·주·목록) / 간트(2주·6주·3달, 큰틀 눌러 펼침) / 메일 / 내 파일 / 챗. 드릴다운: 할 일·승인·프로젝트.
+  - 원칙: 페이지 스크롤 없음. 칸·목록은 화면 높이에 맞춰 줄이거나 쪽으로 나누고(‹ ›, 좌우 스와이프, ←→ 키), 자세한 내용은 눌러서 시트(폰 아래, PC 오른쪽)로 본다.
+- 데이터: `scripts/app_data.py` 의 `snapshot()` → PC `/api/app/snapshot`. 포털은 `/api/pc/sync` 의 `app`(=`cloud_payload()`, 바뀌었을 때나 30분마다) 를 D1 `app_snapshot` 에 두고, 방문 일정·승인 대기·질문을 더해 `/api/app/snapshot`(로그인 세션) 으로 준다.
+  - 내 파일 = 문서 기록부 + 그룹웨어 내 결재·기안(mine) + PC 폴더(`MY_FILES_DIRS`, 없으면 문서·바탕 화면, 깊이 4, 2년, 300개). PC 에서만 `POST /api/app/open {id}` 로 연다(아는 id 만, 경로는 안 받음). 포털엔 전체 경로를 안 올린다.
+  - 메일: 제목·보낸 사람·날짜·**미리보기 300자**까지 포털에 올린다 (사용자 결정 2026-12-14). 본문 전체는 여전히 PC 밖으로 안 나감.
+  - 방문 일정과 폴더 훑기는 느려서 옛 값을 바로 주고 뒤에서 새로 받는다(`loading` 이면 화면이 6초 뒤 다시 부름).
+- 폰 챗: `/api/app/chat` — 일정 넣기·주소·취소·목록은 포털이 바로 처리(후보 버튼 `/api/app/visit-pick`), 나머지는 PC 질문으로 넘겨 2분 안에 답.
+- 화면 고친 뒤: `python scripts/build_portal_assets.py`(→ `cloudflare/portal/src/app.js`) 하고 포털 배포. 시험 `tests/test_app_data.py`, `cloudflare/portal/test/app.test.mjs`.
+
+## 미리 준비 + 최종 완료 승인 (2026-12-14, `scripts/prep_work.py`)
+- 종류: `mail_reply`(답장이 필요한 메일 → 회신 초안 `reply.md` + 필요하면 첨부 초안 `attach-*.md`), `doc`(Jira 문서 작업 마감 7일 안·진행 중, 캘린더 회의·방문 48시간 안 → 준비 자료), `code`(Jira 개발 작업 시작 7일 안·진행 중, startup_projects 저장소 → 제안 파일 `files/` + `manifest.json` + `plan.md`).
+- 흐름: `prep_work.py scan`(일정 새로고침 파이프라인 `run_schedule_refresh.ps1`, 허브 승인 화면 "지금 찾기") → Claude 작업 대기열 `prep_mail_reply|prep_doc|prep_code` (예약 작업 평일 8:40·12:40·17:40, 지시는 `claude_jobs_prompt.md`) → Claude 가 `reports/prep/<id>/` 에 쓰고 `prep_work.py ready <id>` → 상태 review + 텔레그램·ntfy "승인 요청" → 킴스 허브 승인 대기 > 준비함(PC·폰)에서 **최종 완료 승인** / 다시 준비(말 남기기) / 필요 없음 → "완료" 알림.
+  - 하루 새 항목 상한: 회신 8, 문서 4, 코드 2. 같은 키는 한 번만.
+  - 코드 승인: PC 가 git 낮은 수준 명령(임시 인덱스 + commit-tree + update-ref)으로 `prep/<키>` 브랜치에만 커밋. 작업 폴더·현재 브랜치·main 은 그대로, 합치기·푸시는 사람이. 준비 뒤 파일이 바뀌었으면(base_sha1 불일치) 거절하고 다시 준비하게 함. plan 만 있으면 브랜치 없이 완료.
+  - 메일: 확장이 요청 메일을 보낼 때 본문 앞 4000자를 PC 에만 둔다(`reports/mail_requests/bodies/`). Claude 예약 작업만 읽고 Gemini 로는 안 보낸다(대체 처리는 회신 틀만). 메일은 절대 자동 발송하지 않음 — 허브에서 제목·본문 복사.
+  - 포털엔 회신·문서 초안 미리보기를 올리고(PC 에서 만든 초안), 코드 내용은 올리지 않는다(폰에선 계획만). 폰 결정은 `/api/app/prep-decide` → D1 `prep_decisions` → PC 동기화 때 적용.
+  - Jira·그룹웨어에는 아무것도 쓰지 않는다(완료 승인은 알림만). 시험 `tests/test_prep_work.py`.
+- 코드 변경안을 쓰려면 Claude 예약 작업에 해당 저장소 폴더가 연결돼 있어야 한다(없으면 Claude 가 `prep_work.py fail` 로 "저장소 폴더 연결 필요" 표시).
+
+## 새 개발 흐름 (2026-12-14, `scripts/dev_flow.py`, 산출물 HTML `scripts/doc_html.py`)
+- 킴스 허브 "개발" 화면 → 새 개발(이름·저장소(모니터링 프로젝트 / 새 폴더 = D:\Project\<이름> git init + 첫 커밋 / 없음)·시작일·요구사항 붙여넣기·파일). 폰은 `/api/app/dev-new` → D1 `dev_requests` → PC 동기화 때 생성.
+- 단계(각각 prep_work `dev_*` 항목, Claude 예약 작업이 쓰고 준비함에서 최종 완료 승인): 요구사항 분석서 → 프로그램 계획서 → SW 설계문서 → 코드 변경안(계획서 `code: true` 작업마다, 기존 code 흐름·prep/<키> 브랜치) → 사용자 매뉴얼 → 발표 HTML.
+  - 계획서 승인 = Jira 등록 확인: 에픽 생성(`provider.create_issue("epic")`) → `workflow.jira_plan_register.register_plan`(PlanRunStore 로 재시도 안전) → `meetings.json` 회의를 `visit_api("add")` 로 예약(카카오톡 캘린더·녹음 알림). Jira 기간은 기존 동기화로 Google 캘린더. Jira 연결(provider) 없으면 승인 거절.
+  - 요구사항 변경(`/api/dev/<id>/change`, 폰 `/api/app/dev-change`): 변경영향분석 + 요구사항 개정판 + `plan_delta.json` → 승인 시 요구사항 판 올림, 날짜 변경은 Jira 변경 승인 대기(create_change), 새 작업은 계획서 개정판, `code` 키는 코드 변경안 다시, `docs` 는 설계·매뉴얼·발표 개정판.
+- 산출물: `reports/dev/<id>/docs/` 에 `요구사항분석서|프로그램계획서|SW설계문서|사용자매뉴얼.md/.html`(A4), `발표자료.html`(16:9, section 한 장씩) + `발표자료.json`(PPT 옮기기용 제목·요점·표·노트). 이전 판은 `docs/history/`. PC 에서 `/hub/dev/<id>/<파일>` 로 연다. CSS 는 `design_system.DOC_CSS / SLIDE_CSS`.
+- 개발 산출물·코드는 Gemini 대체 없이 Claude 만 쓴다(대체 시각이 오면 24시간 미룸). 시험 `tests/test_dev_flow.py`.
+
+## 근태 화면 (2026-12-14)
+- 홈 6번째 칸 = 근태(남은 연차·최근 근태), `#leave`: 연차 사용/부여, 남은 연차(인사 기준일 반영), 출장 횟수·장소 기록 수, 다음 근태, 달별 막대(연차 일수 + 출장 점), 목록(연차·휴가 / 출장 / 전체, 달 눌러 거르기). PC 는 지난해 보기(`/api/app/leave?year=`).
+- 출장 장소: `reports/leave/places.json`(허브에서 직접 입력, `POST /api/leave/place`) → 없으면 그날의 방문·회의 일정(`reports/leave/visit_log.json`, 포털 방문 목록을 받을 때마다 남김)에서 가져옴.
+- 연차 계산(`leave_ledger._reconcile`): 인사 메일(balance.json)의 기준일은 보낸 날일 뿐, 실제 자료는 내역 마지막 날(`data_until`)까지. 내역 합계 = 인사 사용일수이면 그룹웨어 승인 근태 중 내역에 없는 것을 날짜와 상관없이 더하고, 아니면 data_until 이후만 더함. `used_days`=오늘까지, `scheduled_days`=승인된 앞날, `remaining_days`=총 − 사용 − 예정. 근태 화면 "남은 연차" 칸을 누르면 계산 내역 시트.
+- 그룹웨어 근태 문서는 확장이 본 목록만 쌓임(현재 2026-08 이후 11건). 1~7월 연차·반차는 인사 내역으로 채워지지만 출장은 인사 메일에 없어 빠질 수 있음.
+- 프로젝트별 커밋 활동은 개발 화면·할 일 화면의 "프로젝트" 버튼으로.
+
+## 킴스 허브 창 프로그램·PC 설정 (2026-12-14)
+- `scripts/kims_window.py` (Windows 기본 Python 3.12, pywebview 6 + pystray + pillow): "킴스 허브" 창을 작업 영역 오른쪽 끝에 세로로 꽉 차게(너비 기본 480, 마지막 너비 기억 reports/schedule/kims_window.json) 띄운다.
+  닫기(X)는 최소화(작업표시줄), 끝내기·오른쪽에 붙이기·항상 위에·새로고침은 알림 영역 아이콘 메뉴. 한 개만 실행(뮤텍스 Local\\KimsHubWindow, 두 번째 실행은 기존 창을 앞으로).
+  허브가 안 떠 있으면 기다렸다 열고, 허브가 다시 뜨면 새로 불러온다. 로그 reports/schedule/kims_window.log, 아이콘 reports/schedule/kims_hub.ico.
+- 킴스 허브 앱(PC 모드)은 403(허브 재시작으로 토큰이 바뀜)을 받으면 1분에 한 번까지 페이지를 새로 불러온다.
+- `scripts/system_setup.py <window|power|check>` 를 허브 `POST /api/system/<cmd>`(토큰)로 실행, 결과는 `GET /api/system`(reports/schedule/system_setup.log).
+  window = 패키지 설치 + 시작 프로그램·시작 메뉴 "킴스 허브.lnk" + 창 실행, power = 전원 연결 시 절전·최대 절전 안 함 + 덮개 닫아도 아무것도 안 함(배터리 설정은 그대로, 덮개 값은 숨김 항목이라 `powercfg /qh` 로 읽음),
+  check = 허브 로그온 작업(AutoReport_HubProxy_AtLogon)·바로가기·창·전원 상태.
+
+## Claude 우선·검색·회의록·Claude 앱 연결 (2026-12-14)
+- 원칙: 생각이 필요한 일은 Claude 가 하고 Gemini 호출은 줄인다. `claude_jobs.mark_seen()`(Claude 예약 작업이 시작할 때 `python3 scripts/claude_jobs.py seen`)이나
+  Claude 가 끝낸 일이 36시간 안에 있으면, Gemini 대체 종류(polish_draft, weekly_summary, mail_triage, reply_draft, chat_request, prep_doc)는 Gemini 대신 12시간씩 미룬다.
+- 회의록 틀(meeting_notes.note_text): 회의 개요(일시·회의명·장소·참석자·목적) → 요약 → 안건별 논의 → 결정 사항 → 액션 아이템 → 다음 일정 → 전사. 모두 Claude(meeting_notes 일)가 채움.
+- 검색(hub_search): 커밋·메일·Jira·문서(회의록 포함)·활동 + PC 내 문서 폴더 파일 이름(file) + 그룹웨어 결재 문서(gw). Gemini 에 넘길 때는 메일·문서 발췌를 빼고 file·gw 는 이름만.
+- 허브 챗 규칙(Gemini 안 부름): "회의록"(목록), "<낱말> 찾아줘"(걸린 줄까지, 소스 낱말: 메일·문서·회의록·지라·커밋·활동·파일·결재),
+  "…회의에서 … 뭐라고 했어?" 같은 내용 질문(CONTENT_Q_RE → PC 색인 검색 + 걸린 줄 + Claude 안내), "클로드에게: …"(chat_request 로 Claude 대기열).
+- Claude 데스크톱 앱 연결: `scripts\install_claude_app_mcp.cmd`(사용자가 실행)가 claude_desktop_config.json 에 mcpServers."kims-hub"
+  (Windows Python + scripts/mcp/autoreport_mcp_server.py, env AUTOREPORT_MCP_SCOPE=hub → hub_tools 도구만)를 더하고 백업을 남긴다.
+  도구(scripts/mcp/hub_tools.py): search_records, read_document(md·txt·csv·json·html·docx·xlsx, 허브 '파일' 목록·reports 아래만), list_meetings,
+  list_mails, get_mail_body(요청 메일 본문 4000자), get_tasks, get_calendar, get_leave, list_files, list_prep, list_dev, add_schedule, request_leave_form(허브 확인 카드),
+  propose_jira_change(승인 큐), hub_status, list_approvals, get_activity, 주간보고. Jira·그룹웨어 직접 쓰기 없음. 점검: 허브 `POST /api/system/mcp_check`.
+- Claude 앱 연결 최종 방식(2026-12-14): 이 Claude 앱(스토어판, 설정 폴더 Packages\\Claude_*\\LocalCache\\Roaming\\Claude)은 claude_desktop_config.json 항목을 쓰지 않아
+  데스크톱 확장 `scripts/mcp/kims-hub.mcpb`(이름 kimshub, 표시 "킴스 허브", server/launch.py 가 저장소의 autoreport_mcp_server.py 를 runpy 로 실행)로 설치했다.
+  설정 > 데스크톱 앱 > 확장 프로그램 "관리" > 고급 설정 > 확장 프로그램 설치. hub_tools 를 고치면 Claude 앱을 다시 켜야 반영된다.
+- 메일 본문 PC 저장(2026-12-14): 메일 확장(v0.31.0) `saveMailBody` 가 메일을 열 때 본문 앞 2만 자를 `POST /api/mails/body` 로 보내고,
+  `mail_log.save_body` 가 reports/mail/bodies/<key>.txt 에 쓰고 같은 제목 메일 기록에 `body` 키로 연결(최대 3000개 보관). 확장 팝업 "메일 본문 PC 저장"으로 끔.
+  검색 색인(mail 의 body 열)과 Claude 앱 도구(list_mails 의 '본문 있음', get_mail_body)만 읽는다. Gemini(for_llm)·폰 포털(cloud_payload)에는 안 감.
+- read_document 는 pptx(슬라이드·노트), hwpx(Contents/section*.xml), pdf(pypdf, Windows Python 에 설치)까지 읽는다. 예전 .hwp 는 못 읽음.
+- 창 숨김(`scripts/quiet_subprocess.py`): 허브(재시작 뒤 콘솔 없음)·refresh_schedule·리포트 생성·주간보고·daily_brief·annual_review·meeting_notes·MCP 서버가
+  시작할 때 install() 해서 모든 subprocess 에 CREATE_NO_WINDOW 를 붙인다 (git 실행 때 cmd 창이 뜨던 문제). 새 콘솔·DETACHED 를 고른 호출은 그대로.
+- 커밋·push(사용자가 요청할 때만): reports/schedule/git_publish.json(저장소·브랜치·메시지·빼기 목록)을 쓰고 허브 `POST /api/system/git_publish`.
+  Windows 의 git(사용자 GitHub 로그인)으로 기본 브랜치면 새 브랜치로 바꿔 커밋하고 push 한다. 결과는 `GET /api/system`.
+

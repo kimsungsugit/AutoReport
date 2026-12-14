@@ -1,14 +1,162 @@
 from __future__ import annotations
 
+import functools
+import inspect
+import json
 import os
 import time
+from datetime import date, datetime
+from pathlib import Path
 from socket import timeout as socket_timeout
 from abc import ABC, abstractmethod
 from typing import Any
 from urllib.error import HTTPError, URLError
 
 
+DEFAULT_DAILY_TOKEN_BUDGET = 400_000
+
+
+class LLMBudgetExceeded(RuntimeError):
+    """Raised before a call when today's metered tokens already reached the budget."""
+
+
+def usage_log_path() -> Path:
+    override = os.environ.get("LLM_USAGE_LOG", "").strip()
+    if override:
+        return Path(override)
+    return Path(__file__).resolve().parents[1] / "reports" / "usage" / "llm_calls.jsonl"
+
+
+def daily_token_budget() -> int:
+    raw = os.environ.get("LLM_DAILY_TOKEN_BUDGET", "").strip()
+    if not raw:
+        return DEFAULT_DAILY_TOKEN_BUDGET
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return DEFAULT_DAILY_TOKEN_BUDGET
+
+
+def tokens_used_on(day: date | None = None, path: Path | None = None) -> int:
+    day_key = (day or date.today()).isoformat()
+    log_path = path or usage_log_path()
+    if not log_path.exists():
+        return 0
+    total = 0
+    with log_path.open(encoding="utf-8", errors="replace") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if record.get("date") != day_key:
+                continue
+            total += int(record.get("prompt_tokens") or 0) + int(record.get("completion_tokens") or 0)
+    return total
+
+
+def budget_remaining(day: date | None = None) -> int | None:
+    budget = daily_token_budget()
+    if budget <= 0:
+        return None
+    return budget - tokens_used_on(day)
+
+
+def _caller_name() -> str:
+    explicit = os.environ.get("AUTOREPORT_LLM_CALLER", "").strip()
+    if explicit:
+        return explicit
+    for frame in inspect.stack()[2:8]:
+        module = Path(frame.filename).stem
+        if module not in {"llm_adapters", "functools"}:
+            return f"{module}.{frame.function}"
+    return "unknown"
+
+
+def record_llm_call(record: dict[str, Any]) -> None:
+    log_path = usage_log_path()
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        with log_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except OSError:
+        pass
+
+
+def _notify_budget_exceeded(used: int, budget: int) -> None:
+    marker = usage_log_path().parent / f".budget-alert-{date.today().isoformat()}"
+    if marker.exists():
+        return
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(str(used), encoding="utf-8")
+    except OSError:
+        return
+    try:
+        import sys
+
+        scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+        if str(scripts_dir) not in sys.path:
+            sys.path.insert(0, str(scripts_dir))
+        from notify import send_notification
+
+        send_notification(
+            title="AutoReport LLM 예산 초과",
+            message=f"오늘 사용 {used:,} / 예산 {budget:,} 토큰. AI 단계는 규칙 기반으로 대체됩니다.",
+            priority=4,
+            tags=["warning"],
+        )
+    except Exception:
+        pass
+
+
+def _metered(generate):
+    @functools.wraps(generate)
+    def wrapper(self, messages, *args, **kwargs):
+        budget = daily_token_budget()
+        if budget > 0:
+            used = tokens_used_on()
+            if used >= budget:
+                _notify_budget_exceeded(used, budget)
+                raise LLMBudgetExceeded(f"daily LLM token budget reached ({used}/{budget})")
+        started = time.monotonic()
+        base = {
+            "ts": datetime.now().isoformat(timespec="seconds"),
+            "date": date.today().isoformat(),
+            "provider": type(self).__name__,
+            "model": self.model,
+            "caller": _caller_name(),
+            "input_chars": sum(len(str(m.get("content", ""))) for m in messages or []),
+        }
+        try:
+            result = generate(self, messages, *args, **kwargs)
+        except Exception as exc:
+            record_llm_call({**base, "ok": False, "prompt_tokens": 0, "completion_tokens": 0,
+                             "duration_ms": int((time.monotonic() - started) * 1000),
+                             "error": f"{type(exc).__name__}: {str(exc)[:200]}"})
+            raise
+        usage = (result or {}).get("usage") or {}
+        record_llm_call({**base, "ok": True,
+                         "prompt_tokens": int(usage.get("prompt_tokens") or 0),
+                         "completion_tokens": int(usage.get("completion_tokens") or 0),
+                         "duration_ms": int((time.monotonic() - started) * 1000)})
+        return result
+
+    wrapper._metered = True
+    return wrapper
+
+
 class LLMAdapter(ABC):
+    def __init_subclass__(cls, **kwargs):
+        super().__init_subclass__(**kwargs)
+        generate = cls.__dict__.get("generate")
+        if generate is not None and not getattr(generate, "__isabstractmethod__", False) \
+                and not getattr(generate, "_metered", False):
+            cls.generate = _metered(generate)
+
     def __init__(self, config: dict[str, Any]):
         self.config = config
         self.model = str(config.get("model") or "")

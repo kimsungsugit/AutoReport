@@ -1,0 +1,14 @@
+name = "autoreport-portal"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+send_metrics = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "autoreport-portal"
+database_id = "d7e1a61c-4077-4446-ae7d-65b927c91d27"
+
+# 5분마다: PC 동기화 끊김 확인 + 방문 일정 이동 시간 알림 (무료 플랜 크론 5개 중 1개)
+[triggers]
+crons = ["*/5 * * * *"]

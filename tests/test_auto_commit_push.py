@@ -286,3 +286,17 @@ def test_render_html_exposes_jira_sync_status_and_exit() -> None:
 
     assert "<th>Jira Sync</th>" in html
     assert "review_required (3)" in html
+
+
+def test_load_projects_skips_auto_commit_false(tmp_path: Path) -> None:
+    import json as _json
+
+    from scripts import auto_commit_push
+
+    cfg = tmp_path / "startup_projects.json"
+    cfg.write_text(_json.dumps({"projects": [
+        {"name": "A", "path": "a"},
+        {"name": "B", "path": "b", "auto_commit": False},
+        {"name": "C", "path": "c", "enabled": False},
+    ]}), encoding="utf-8")
+    assert [p["name"] for p in auto_commit_push.load_projects(cfg)] == ["A"]

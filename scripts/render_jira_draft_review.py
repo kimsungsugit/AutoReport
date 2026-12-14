@@ -258,6 +258,7 @@ def render(plans: list[dict], updates: dict, today: str) -> str:
     applied = sum(1 for item in confirmed if item.get("applied"))
     decisions = updates.get("needs_decision") or []
     notes = updates.get("notes") or []
+    n_upd = 2 if plans else 1  # section numbers shift when there is nothing new to register
 
     parts = [full_head(f"Jira 업데이트 초안 검수 — {today}"),
              f'<body data-review-id="{esc(today)}">',
@@ -266,8 +267,8 @@ def render(plans: list[dict], updates: dict, today: str) -> str:
              '<header class="hero"><p class="eyebrow">검수용 초안</p>',
              f'<h1>Jira 업데이트 초안 — {esc(today)}</h1>',
              '<div class="jr-kpis">',
-             f'<div class="hero-kpi"><span>신규 등록</span><strong>{new_tasks + new_subs}건</strong>'
-             f'<div>작업 {new_tasks} · 부작업 {new_subs}</div></div>',
+             (f'<div class="hero-kpi"><span>신규 등록</span><strong>{new_tasks + new_subs}건</strong>'
+              f'<div>작업 {new_tasks} · 부작업 {new_subs}</div></div>') if plans else '',
              f'<div class="hero-kpi"><span>기존 항목 변경</span><strong>{len(confirmed) - applied}건</strong>'
              f'<div>상태 전환 · 댓글{f" · 반영 완료 {applied}건" if applied else ""}</div></div>',
              f'<div class="hero-kpi"><span>결정 필요</span><strong>{len(decisions)}건</strong><div>일정 · 완료 여부</div></div>',
@@ -275,11 +276,12 @@ def render(plans: list[dict], updates: dict, today: str) -> str:
              '<p class="jr-notice"><b>이 문서만으로는 Jira에 아무것도 올라가지 않습니다.</b> '
              '항목마다 판정과 메모를 적은 뒤 맨 아래 「검수 결과 복사」를 눌러 대화창에 붙여 넣어 주세요. '
              '승인된 항목만 등록합니다.</p>',
-             '<nav class="jr-nav"><a href="#new">1. 신규 등록</a><a href="#updates">2. 기존 항목 상태 반영</a>'
-             '<a href="#decisions">3. 결정 필요</a></nav>',
-             '<h2 class="section-title" id="new">1. 신규 등록 — 실제 한 일</h2>',
-             '<p class="section-copy">마지막 등록 이후 실제로 한 일을 큰 작업과 부작업으로 묶었습니다. '
-             '모두 완료된 일이라 완료 댓글과 함께 등록합니다.</p>']
+             '<nav class="jr-nav">' + ('<a href="#new">1. 신규 등록</a>' if plans else '')
+             + f'<a href="#updates">{n_upd}. 기존 항목 상태 반영</a><a href="#decisions">{n_upd + 1}. 결정 필요</a></nav>']
+    if plans:
+        parts += ['<h2 class="section-title" id="new">1. 신규 등록 — 실제 한 일</h2>',
+                  '<p class="section-copy">마지막 등록 이후 실제로 한 일을 큰 작업과 부작업으로 묶었습니다. '
+                  '모두 완료된 일이라 완료 댓글과 함께 등록합니다.</p>']
     number = 0
     for plan in plans:
         epic_key = plan["tasks"][0]["epic"]
@@ -297,11 +299,11 @@ def render(plans: list[dict], updates: dict, today: str) -> str:
                 number += 1
                 parts.append(task_card(task, number))
 
-    parts += ['<h2 class="section-title" id="updates">2. 기존 항목 상태 반영</h2>',
+    parts += [f'<h2 class="section-title" id="updates">{n_upd}. 기존 항목 상태 반영</h2>',
               '<p class="section-copy">이미 Jira에 있는 항목 중 실적으로 상태가 분명한 것입니다.</p>']
     parts += [update_card(item) for item in confirmed] or ['<p class="section-copy">해당 없음</p>']
 
-    parts += ['<h2 class="section-title" id="decisions">3. 결정이 필요한 항목</h2>',
+    parts += [f'<h2 class="section-title" id="decisions">{n_upd + 1}. 결정이 필요한 항목</h2>',
               '<p class="section-copy">저장소만으로는 판단할 수 없어 초안에 넣지 않았습니다. 결정을 적어 주시면 반영합니다.</p>']
     parts += [decision_card(item, i) for i, item in enumerate(decisions, 1)] or ['<p class="section-copy">해당 없음</p>']
 
@@ -315,7 +317,7 @@ def render(plans: list[dict], updates: dict, today: str) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Jira 계획 초안을 검수용 HTML 한 장으로 만듭니다 (Jira 접근 없음).")
-    parser.add_argument("--spec", action="append", required=True, help="초안 JSON 경로 (여러 번 지정 가능)")
+    parser.add_argument("--spec", action="append", default=[], help="초안 JSON 경로 (여러 번 지정 가능, 신규 등록이 없으면 생략)")
     parser.add_argument("--updates", default=None, help="기존 항목 변경·결정 필요 목록 JSON (선택)")
     parser.add_argument("--date", default=date.today().isoformat(), help="제목에 넣을 날짜 (기본: 오늘)")
     parser.add_argument("--out", default=None, help="출력 HTML 경로 (기본: reports/jira_draft_review_<날짜>.html)")

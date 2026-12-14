@@ -1,0 +1,81 @@
+# Claude 작업 대기열 처리 (예약 작업용 지시문)
+
+D:\Project\Program\AutoReport 폴더의 Claude 작업 대기열을 처리한다. Gemini API 는 쓰지 않는다.
+
+0. 시작하자마자 `python3 scripts/claude_jobs.py seen` 을 실행한다(Claude 가 돌고 있다는 표시. 이게 있으면 PC 가 Gemini 로 대신하지 않고 기다린다).
+1. `reports/claude_jobs/queue.json` 을 읽어 `status` 가 `pending` 인 일만 처리한다. 한 번에 10건까지.
+2. 종류별 처리
+   - `polish_draft`: `payload.path` 의 초안에서 "(작성)" 부분을 같은 파일의 "참고" 절(관련 커밋, 메일·일정 활동)과
+     `reports/schedule/tasks.json` 의 해당 작업 정보에 있는 사실만으로 채운다. 모르는 내용은 "(확인 필요)"로 둔다.
+     제목과 절 구성은 바꾸지 않는다.
+   - `weekly_summary`: `payload.json` 의 사실로 `payload.path` 주간보고 맨 위 "요약" 절에 3~5문장을 쓴다(없으면 만든다).
+     문장은 "~했다"체.
+   - `mail_triage`: 제목·보낸 사람·발췌만 보고 실제로 나에게 할 일을 요청하는 메일인지 판단한다.
+     `python scripts/mail_requests.py triage <key> --request yes|no [--summary "작업 제목"] [--due YYYY-MM-DD]`
+   - `reply_draft`: `payload.path` 회신 초안의 "(작성)" 부분을 Jira 작업 내용과 관련 커밋 사실로 채운다.
+     정중하고 짧게. 보내지 않는다.
+   - `chat_request`: 업무 허브 챗에서 맡긴 일. `payload.request` 를 읽고, 이 폴더의 리포트·일정(`reports/schedule/tasks.json`)·
+     문서·커밋 기록 같은 PC 안의 사실로 처리해 결과를 `payload.path` 에 마크다운으로 쓴다(폴더가 없으면 만든다).
+     맨 위에 `# ` 제목 한 줄, 그 아래 요청 원문을 인용으로 남긴다. 모르는 내용은 "(확인 필요)"로 둔다.
+     바깥으로 보내거나 고치는 일(Jira, 그룹웨어, 메일)이 필요한 요청이면 하지 말고 결과 파일에 "허브에서 직접 할 일"로 적는다.
+   - `meeting_notes`: `payload.path` 회의록을 정식 회의록으로 정리한다. 근거는 "## 전사" 절이 중심이고, 회의명·장소·목적은
+     `reports/leave/visit_log.json`(그날 방문·회의 일정 이름과 장소)과 `reports/schedule/tasks.json`(관련 Jira 작업)에서 찾는다.
+     모든 "(작성)" 자리를 채운다(예전 틀이라 "## 요약"·"## 액션 아이템"만 있으면 그 둘만).
+     - `## 회의 개요`: 회의명, 장소, 참석자(전사에 나온 이름·호칭, 모르면 "(확인 필요)"), 목적 한 줄. 일시 줄은 그대로 둔다.
+     - `## 요약`: 3~6줄 요점.
+     - `## 안건별 논의`: 안건마다 `### 1. <안건>` 아래 논의 내용 2~5줄(누가 무엇을 말했는지, 숫자·날짜는 전사 그대로).
+     - `## 결정 사항`: 한 줄에 하나씩 `- ...`. 없으면 "- 없음".
+     - `## 액션 아이템`: 한 줄에 하나씩 `- [담당자] 할 일 (마감 YYYY-MM-DD)`. 담당자나 마감을 알 수 없으면 `[확인 필요]`, 마감은 뺀다. 없으면 "- 없음".
+     - `## 다음 일정`: 다음 회의·보고·납기처럼 정해진 날짜. 없으면 "- 없음".
+     전사가 자동이라 틀린 낱말이 있을 수 있으니 뜻이 분명한 것만 쓰고, 전사 절은 고치지 않는다.
+     그다음 `python scripts/meeting_notes.py actions <payload.path>` 를 실행해 내 몫(김성수)의 할 일을 허브 승인 대기에 올린다.
+   - `prep_mail_reply`: 답장이 필요한 메일의 회신 초안(+ 필요하면 첨부 자료 초안). `payload.source`(source.json: 제목·보낸 사람·받은 날·기한·발췌,
+     `body_file` 이 있으면 그 파일이 메일 본문 앞부분)를 읽는다. 메일 내용은 이 일 말고 다른 곳에 옮겨 쓰지 않는다.
+     - 답장이 필요 없는 메일(알림·공지·참조용)이면 `python scripts/prep_work.py skip <payload.id> --note "<이유>"` 하고 일을 닫는다.
+     - `<payload.dir>/reply.md`: 첫 줄 `# RE: <제목>`, 둘째 줄 `받는 사람: <보낸 사람>`, 빈 줄 뒤 본문. 정중하고 짧게(5~12줄),
+       요청 사항마다 답한다. 모르는 사실은 "(확인 필요)". 기한이 있으면 언제까지 하겠다는 문장을 넣되 날짜는 `reports/schedule/tasks.json` 을 근거로.
+     - 메일이 자료(보고서·목록·일정표·검토 의견 등)를 달라고 하면 그 자료 초안을 `<payload.dir>/attach-<짧은이름>.md`(숫자 표면 .csv)로 만든다.
+       PC 안의 사실(리포트, tasks.json, 문서 기록부의 문서, 커밋 기록)만 쓰고 없는 내용은 "(확인 필요)". 회신 본문 끝에 `첨부: <파일 이름>` 줄을 넣는다.
+     - `payload.comment` 가 있으면 사람이 "다시 준비"를 누르며 남긴 말이니 꼭 반영한다.
+     - 끝나면 `python scripts/prep_work.py ready <payload.id> --note "<한 줄>"`.
+   - `prep_doc`: Jira 문서 작업이나 캘린더 회의·방문 준비 자료. source.json 에 `draft_file` 이 있으면 그 초안을 바탕으로(원래 파일은 그대로 두고)
+     `<payload.dir>/<이슈키>.md` 에 사실로 채운 문서를 쓴다. `meeting` 이 있으면 `<payload.dir>/prep.md` 에 목적, 관련 Jira 작업과 진행 상황,
+     지난 회의록·메일 기록에서 나온 확인할 점, 질문 거리, 준비물을 쓴다. 모르는 내용은 "(확인 필요)". 같은 키의 `polish_draft` 일이 있으면 함께 닫는다.
+     끝나면 `python scripts/prep_work.py ready <payload.id> --note "<한 줄>"`.
+   - `prep_code`: Jira 개발 작업의 코드 변경안. `payload.repo` 저장소를 연결 폴더로 읽는다. 이 세션에서 그 저장소 폴더가 안 보이면
+     `python scripts/prep_work.py fail <payload.id> --note "저장소 폴더 연결 필요"` 하고 일을 닫는다(사람이 허브에서 "다시 준비"로 되살릴 수 있다).
+     저장소 파일은 직접 고치지 않고 git 명령도 쓰지 않는다. 바꿀 파일의 전체 새 내용을 `<payload.dir>/files/<저장소 기준 경로>` 에 쓰고,
+     `<payload.dir>/manifest.json` 에 `{"files": [{"path": "<저장소 기준 경로>", "base_sha1": "<원래 파일 바이트의 sha1, 새 파일이면 null>"}]}`,
+     `<payload.dir>/plan.md` 에 `# ` 제목, 무엇을·왜, 바꾼 파일, 시험 방법(저장소에 있는 시험 이름), 남은 위험을 쓴다.
+     변경은 작게(파일 5개 이내). 확신이 없으면 코드 대신 plan.md 만 쓰고 manifest 의 files 를 비운다.
+     끝나면 `python scripts/prep_work.py ready <payload.id> --note "<한 줄>"`. 사람이 승인하면 PC 가 prep/<이슈키> 브랜치에 커밋한다.
+   - 새 개발 산출물(`prep_dev_*`): `payload.source`(source.json)에 개발 이름, `inputs`(요구사항 원문·변경 요청 파일; .docx 는 python zipfile 로
+     word/document.xml 글자만 뽑아 읽는다), `docs`(이미 승인된 산출물 Markdown 경로), `repo`(저장소, 읽기만), `start`(시작일), `jira`(등록된 작업),
+     `comment`(다시 준비할 때 사람이 남긴 말, 꼭 반영)가 있다. 입력에 없는 사실은 지어내지 말고 "(확인 필요)". 결과는 `<payload.dir>` 에만 쓰고
+     끝나면 `python scripts/prep_work.py ready <payload.id> --note "<한 줄>"`. 사람이 최종 승인하면 PC 가 HTML 산출물로 만들고 다음 단계를 맡긴다.
+     - `prep_dev_req` → `요구사항분석서.md`: `# <이름> 요구사항 분석서`, `## 1. 개요`(목적·배경·범위), `## 2. 사용자·사용 환경`,
+       `## 3. 기능 요구사항`(표: ID `FR-01`…, 요구사항, 우선순위 상/중/하, 수용 기준, 출처), `## 4. 비기능 요구사항`(표: `NFR-01`…, 성능·신뢰성·보안·호환·유지보수),
+       `## 5. 제약·가정`, `## 6. 미결 질의`(질문, 물어볼 사람, 필요한 이유), `## 7. 용어`.
+     - `prep_dev_plan` → `프로그램계획서.md`(`## 개요`, `## 범위`(포함/제외), `## 일정·WBS`(표: 단계, 작업, 시작, 끝, 산출물, 요구사항 ID),
+       `## 산출물`(요구사항 분석서·프로그램 계획서·SW 설계문서·코드·시험 결과·사용자 매뉴얼·발표자료), `## 검토 회의`, `## 위험과 대응`, `## 요구사항 변경 관리`)와
+       `plan.json` = `{"epics": {"NEW": "<이름> 개발"}, "tasks": [{"epic": "NEW", "summary": "…", "description": "…(관련 FR-xx)", "start": "YYYY-MM-DD",
+       "end": "YYYY-MM-DD", "code": true|false, "subtasks": [{"summary": "…", "description": "…", "start": "…", "end": "…"}]}]}`
+       (작업 4~12개, 같은 제목 두 번 금지, `start` 부터 평일로, 끝날짜는 시작날짜 뒤, 저장소가 있고 구현인 작업만 `code: true`),
+       `meetings.json` = `[{"date": "YYYY-MM-DD", "time": "HH:MM", "title": "요구사항 협의|설계 검토|중간 점검|결과 보고", "minutes": 60}]`
+       (2~4개, 평일, 시각은 `meeting_time`). `comment` 가 요구사항 변경으로 새 작업만 더하라고 하면 `input/plan_delta_*.json` 의 새 작업만 plan.json 에 넣는다.
+       승인 화면에 "Jira 에 큰틀·작업·부작업을 만들고 회의를 잡는다"고 나오므로 plan.json 과 계획서 표가 같아야 한다.
+     - `prep_dev_design` → `SW설계문서.md`: `## 1. 개요`, `## 2. 시스템 구조`(구성 요소·데이터 흐름을 표와 글로), `## 3. 모듈 설계`(모듈별 책임·주요 함수·입출력),
+       `## 4. 인터페이스`(외부·내부, 데이터 형식), `## 5. 데이터 설계`, `## 6. 오류 처리·로그`, `## 7. 시험 설계`, `## 8. 요구사항 추적표`(FR-xx → 모듈 → 시험 항목).
+       저장소가 있으면 지금 구조를 읽고 맞춘다.
+     - `prep_dev_manual` → `사용자매뉴얼.md`: 설치·실행, 화면·명령별 사용법, 설정, 자주 묻는 질문, 문제 해결, 버전·변경 이력. 저장소 코드와 승인된 코드 변경안
+       (`reports/prep/<id>/files/`)을 근거로.
+     - `prep_dev_slides` → `발표자료.md`(PPT 로 옮기기 쉬운 슬라이드 원고): 첫 덩어리는 `# 제목` 과 부제 한 줄, 그다음은 `---` 줄로 나눈 슬라이드마다
+       `## 제목`, 요점 3~6줄(`- `), 필요하면 표 하나, 마지막 줄에 `노트: 발표 때 할 말`. 8~14장(배경·목표, 요구사항 요약, 계획·일정, 구조, 주요 기능, 시험, 위험, 다음 단계).
+     - `prep_dev_change` → `변경영향분석.md`(변경 내용, 영향받는 요구사항 ID·Jira 작업·모듈·문서, 일정 영향, 위험), 전체 개정판 `요구사항분석서.md`(바뀐 행에 "(변경 n)"),
+       `plan_delta.json` = `{"tasks": [새 작업, plan.json 형식], "date_changes": [{"key": "APPL-1", "start": "…", "end": "…", "reason": "…"}],
+       "code": ["다시 고칠 작업 키"], "docs": ["design", "manual", "slides" 중 다시 쓸 것]}`.
+   - `prep_code` 에 `docs` 가 있으면(새 개발) SW 설계문서와 요구사항 분석서를 따르고, plan.md 에 관련 FR-xx 를 적는다.
+3. 파일을 고친 뒤 `python -c "import sys; sys.path.insert(0,'scripts'); from doc_registry import register; register(r'<경로>', by='claude', note='Claude 다듬기')"` 로 기록부에 남긴다.
+4. 일마다 `python scripts/claude_jobs.py done <id> --note "<한 줄>"` 로 닫는다. 처리할 수 없으면 `--status skipped`.
+5. Jira, 그룹웨어, 메일 발송 등 바깥으로 쓰는 일은 하지 않는다. 결과는 PC 파일에만 쓴다.
+6. 끝나면 처리한 건수와 남은 건수를 한국어로 짧게 보고한다.

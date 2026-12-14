@@ -1,0 +1,13 @@
+{
+  "name": "autoreport-portal",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev --local",
+    "deploy": "wrangler deploy",
+    "test": "node test/portal.test.mjs && node test/heartbeat.test.mjs && node test/questions.test.mjs && node test/places.test.mjs && node test/visits.test.mjs && node test/kakao.test.mjs && node test/voice.test.mjs && node test/app.test.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "4.172.1"
+  }
+}

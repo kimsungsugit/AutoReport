@@ -17,6 +17,11 @@ from urllib import parse as urllib_parse
 from urllib import request as urllib_request
 from urllib.parse import urlparse
 from html import escape
+try:
+    import quiet_subprocess  # Windows: git·cmd 실행 때 검은 창이 뜨지 않게
+except ImportError:
+    from scripts import quiet_subprocess
+quiet_subprocess.install()
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
@@ -43,6 +48,48 @@ def load_get_adapter():
 
 
 get_adapter = load_get_adapter()
+
+
+# AI 호출 정책. off = 규칙 기반만, summary = 새 커밋이 있을 때만 요약(기본),
+# full = 예전처럼 매번 호출. CLI --ai 가 우선이고 없으면 AUTOREPORT_AI_MODE.
+AI_MODES = ("off", "summary", "full")
+_AI_MODE = "summary"
+_TEAM_ANALYSIS_CACHE: dict[str, dict[str, list[str]]] = {}
+
+
+def set_ai_mode(mode: str | None) -> str:
+    global _AI_MODE
+    candidate = (mode or os.environ.get("AUTOREPORT_AI_MODE", "") or "summary").strip().lower()
+    _AI_MODE = candidate if candidate in AI_MODES else "summary"
+    return _AI_MODE
+
+
+def get_ai_mode() -> str:
+    return _AI_MODE
+
+
+def compact_json(payload: Any) -> str:
+    return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+
+
+def llm_policy(report_type: str, payload: dict[str, Any]) -> tuple[bool, bool, str]:
+    """Return (use LLM for sections, use LLM for team analysis, skip reason)."""
+    mode = get_ai_mode()
+    if mode == "off":
+        return False, False, "AI off 모드"
+    if mode == "full":
+        return True, True, ""
+    has_commits = int(payload.get("commit_count") or 0) > 0
+    if not has_commits:
+        return False, False, "새 커밋 없음"
+    if report_type.startswith("jira"):
+        # Jira 문서의 사실 필드는 어차피 sprint_tasks 로 덮어쓰므로 요약 모드에서는 규칙 기반.
+        return False, True, "Jira 문서는 규칙 기반"
+    return True, True, ""
+
+
+def _team_cache_key(payload: dict[str, Any]) -> str:
+    return "|".join(str(payload.get(k) or "") for k in ("repository", "window_start", "window_end"))
 
 
 # Sprint-wide git evidence window. 50 was far too small for active repos (a 5-month
@@ -805,9 +852,11 @@ def choose_gemini_config() -> dict[str, Any] | None:
     if not gemini_items:
         return None
 
-    def rank(item: dict[str, Any]) -> tuple[int, int]:
+    preferred = os.environ.get("LLM_GEMINI_PREFERRED_SUBSTRING", "gemini-3.5-flash-lite").strip().lower()
+
+    def rank(item: dict[str, Any]) -> tuple[int, int, int]:
         model = str(item.get("model") or "").lower()
-        return (1 if ("gemini-3" in model or "pro" in model) else 0, 1 if "flash" not in model else 0)
+        return (1 if preferred and preferred in model else 0, 1 if ("gemini-3" in model or "pro" in model) else 0, 1 if "flash" not in model else 0)
 
     gemini_items.sort(key=rank, reverse=True)
     return gemini_items[0]
@@ -2846,7 +2895,7 @@ def ask_gemini_for_sections(report_type: str, payload: dict[str, Any]) -> dict[s
         "- Each plan `tasks` entry reads like a Jira ticket a developer can start without asking questions: purpose = 왜 하는지 한 문장, problem = 지금 상태와 문제 1~2문장, scope/out_of_scope = 포함·제외 항목, acceptance_criteria = 판정 가능한 한국어 2개 이상(수치·'0건'·'이상' 등), subtasks = 3~5개이며 각각 summary(짧은 제목) + description(1~2문장) + acceptance_criteria 1개.\n"
         "- Ground every plan `tasks` sentence in the supplied context (commits, changed files, sprint tasks). If the context does not support a field, omit that field instead of inventing content.\n"
         "- No markdown fence, JSON only.\n\n"
-        f"Context JSON:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+        f"Context JSON:\n{compact_json(payload)}"
     )
     result = adapter.generate(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -2922,7 +2971,7 @@ def ask_gemini_for_team_analysis(payload: dict[str, Any]) -> dict[str, list[str]
         f"- Domain profile: {payload.get('domain_profile_name', '')}\n"
         f"- Domain focus: {', '.join(payload.get('domain_focus') or [])}\n"
         "- No markdown fence, JSON only.\n\n"
-        f"Context JSON:\n{json.dumps(payload, ensure_ascii=False, indent=2)}"
+        f"Context JSON:\n{compact_json(payload)}"
     )
     result = adapter.generate(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -3017,6 +3066,8 @@ def render_report_markdown(report_type: str, sections: dict[str, Any], payload: 
             f"- 생성 방식: `{mode}`",
         ]
     )
+    if mode == "rules" and sections.get("_ai_skip_reason"):
+        lines.append(f"- AI 생략 사유: `{sections.get('_ai_skip_reason')}` (정책: {sections.get('_ai_policy', '')})")
     if mode == "fallback" and sections.get("_gemini_sections_error"):
         lines.append(f"- Gemini 문서 생성 실패: `{sections.get('_gemini_sections_error')}`")
     if sections.get("_ai_team_mode") == "fallback" and sections.get("_gemini_team_error"):
@@ -3295,14 +3346,19 @@ def render_jira_markdown(doc_type: str, sections: dict[str, Any], payload: dict[
 
 
 def generate_document(report_type: str, payload: dict[str, Any]) -> tuple[str, str, dict[str, Any]]:
-    try:
-        sections = ask_gemini_for_sections(report_type, payload)
-        mode = "gemini"
-        sections_error = ""
-    except Exception as exc:
+    use_sections_llm, use_team_llm, skip_reason = llm_policy(report_type, payload)
+    sections_error = ""
+    if use_sections_llm:
+        try:
+            sections = ask_gemini_for_sections(report_type, payload)
+            mode = "gemini"
+        except Exception as exc:
+            sections = build_fallback_jira_doc(report_type, payload) if report_type.startswith("jira") else build_fallback_sections(report_type, payload)
+            mode = "fallback"
+            sections_error = f"{type(exc).__name__}: {exc}"
+    else:
         sections = build_fallback_jira_doc(report_type, payload) if report_type.startswith("jira") else build_fallback_sections(report_type, payload)
-        mode = "fallback"
-        sections_error = f"{type(exc).__name__}: {exc}"
+        mode = "rules"
 
     # For jira reports: never trust the LLM for sprint-derived fact fields.
     # Why: Gemini was hallucinating Jira keys (e.g. APPL-101/102/103) for the
@@ -3350,15 +3406,26 @@ def generate_document(report_type: str, payload: dict[str, Any]) -> tuple[str, s
             sections["links"] = []
             sections["status_summary"] = {"completed_count": 0, "in_progress_count": 0, "remaining_count": 0}
 
-    try:
-        ai_team = ask_gemini_for_team_analysis(payload)
+    ai_team_error = ""
+    team_key = _team_cache_key(payload)
+    if use_team_llm and team_key in _TEAM_ANALYSIS_CACHE:
+        ai_team = _TEAM_ANALYSIS_CACHE[team_key]
         ai_team_mode = "gemini"
-        ai_team_error = ""
-    except Exception as exc:
+    elif use_team_llm:
+        try:
+            ai_team = ask_gemini_for_team_analysis(payload)
+            ai_team_mode = "gemini"
+            _TEAM_ANALYSIS_CACHE[team_key] = ai_team
+        except Exception as exc:
+            ai_team = build_fallback_ai_team_analysis(payload)
+            ai_team_mode = "fallback"
+            ai_team_error = f"{type(exc).__name__}: {exc}"
+    else:
         ai_team = build_fallback_ai_team_analysis(payload)
-        ai_team_mode = "fallback"
-        ai_team_error = f"{type(exc).__name__}: {exc}"
+        ai_team_mode = "rules"
 
+    sections["_ai_policy"] = get_ai_mode()
+    sections["_ai_skip_reason"] = skip_reason
     sections["_ai_team"] = ai_team
     sections["_ai_team_mode"] = ai_team_mode
     sections["_gemini_sections_error"] = sections_error
@@ -6601,6 +6668,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--date", default=None, help="Reference date YYYY-MM-DD")
     parser.add_argument("--output-root", default=None, help="Optional output root directory")
     parser.add_argument("--profile", default=None, help="Optional domain profile for AI analysis")
+    parser.add_argument("--ai", choices=AI_MODES, default=None,
+                        help="AI 호출 정책: off(규칙만) / summary(새 커밋 있을 때만, 기본) / full")
     return parser.parse_args()
 
 
@@ -6613,6 +6682,7 @@ def main() -> int:
         pass
 
     args = parse_args()
+    set_ai_mode(args.ai)
     repo_root = detect_repo_root(Path(args.repo).resolve())
     output_root = Path(args.output_root).resolve() if args.output_root else repo_root
     today = date.fromisoformat(args.date) if args.date else date.today()

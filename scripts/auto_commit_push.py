@@ -45,7 +45,8 @@ def run_git(repo_root: Path, args: list[str], check: bool = True) -> subprocess.
 
 def load_projects(config_path: Path) -> list[dict[str, Any]]:
     data = json.loads(config_path.read_text(encoding="utf-8"))
-    return [item for item in (data.get("projects") or []) if isinstance(item, dict) and item.get("enabled", True)]
+    return [item for item in (data.get("projects") or [])
+            if isinstance(item, dict) and item.get("enabled", True) and item.get("auto_commit", True) is not False]
 
 
 def is_git_repo(path: Path) -> bool:

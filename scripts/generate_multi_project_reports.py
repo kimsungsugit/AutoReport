@@ -10,6 +10,11 @@ from pathlib import Path
 from typing import Any
 import re
 from hashlib import sha1
+try:
+    import quiet_subprocess  # Windows: git·cmd 실행 때 검은 창이 뜨지 않게
+except ImportError:
+    from scripts import quiet_subprocess
+quiet_subprocess.install()
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -24,6 +29,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Generate startup reports for multiple projects.")
     parser.add_argument("--config", default=str(SCRIPT_DIR / "startup_projects.json"))
     parser.add_argument("--date", default=None, help="Reference date YYYY-MM-DD")
+    parser.add_argument("--ai", choices=("off", "summary", "full"), default=None,
+                        help="각 프로젝트 리포트의 AI 호출 정책 (기본: AUTOREPORT_AI_MODE 또는 summary)")
     return parser.parse_args()
 
 
@@ -37,14 +44,14 @@ def previous_business_day(target: date) -> date:
 def load_projects(config_path: Path) -> list[dict]:
     data = json.loads(config_path.read_text(encoding="utf-8"))
     projects = data.get("projects") or []
-    return [item for item in projects if isinstance(item, dict) and item.get("enabled", True)]
+    return [item for item in projects if isinstance(item, dict) and item.get("enabled", True) and item.get("report") is not False]
 
 
 def is_git_repo(path: Path) -> bool:
     return (path / ".git").exists()
 
 
-def run_project_report(project: dict, report_date: str | None) -> tuple[bool, str]:
+def run_project_report(project: dict, report_date: str | None, ai_mode: str | None = None) -> tuple[bool, str]:
     repo_path = Path(str(project.get("path") or "")).resolve()
     # Key output on the config `name` (what every reader uses: the portfolio loader, the
     # id namespace, main(), and jira_proxy's id-prefix reconstruction). Falling back to
@@ -66,6 +73,8 @@ def run_project_report(project: dict, report_date: str | None) -> tuple[bool, st
         cmd.extend(["--profile", profile])
     if report_date:
         cmd.extend(["--date", report_date])
+    if ai_mode:
+        cmd.extend(["--ai", ai_mode])
     try:
         proc = subprocess.run(cmd, text=True, capture_output=True, encoding="utf-8", errors="replace", timeout=600)
     except subprocess.TimeoutExpired:
@@ -619,7 +628,7 @@ def main() -> int:
             items.append({"name": name, "path": str(repo_path), "status": "skipped", "message": "Git repository not found. Reports will start once this folder is committed or cloned as a git repo."})
             continue
 
-        ok, message = run_project_report(project, args.date)
+        ok, message = run_project_report(project, args.date, args.ai)
         output_root = WORKSPACE_ROOT / "reports" / "projects" / name
         dashboard = output_root / "reports" / "dashboard" / f"{run_date}-startup-dashboard.html"
         daily = output_root / "reports" / "daily_brief" / f"{run_date}-daily-report.html"

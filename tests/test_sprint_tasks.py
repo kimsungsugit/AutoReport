@@ -1358,6 +1358,16 @@ class TestGenerateJiraSuggestions:
 # ---------------------------------------------------------------------------
 
 class TestGenerateDocumentFactOverride:
+    def setup_method(self):
+        from scripts import generate_periodic_reports as g
+        g.set_ai_mode("full")
+        g._TEAM_ANALYSIS_CACHE.clear()
+
+    def teardown_method(self):
+        from scripts import generate_periodic_reports as g
+        g.set_ai_mode("summary")
+        g._TEAM_ANALYSIS_CACHE.clear()
+
     def test_jira_gemini_overrides_hallucinated_task_board(self):
         """jira+gemini 모드에서 LLM 환각 task_board 가 sprint_tasks 기반으로 덮어쓰여야 한다."""
         from unittest.mock import patch as _patch

@@ -20,6 +20,11 @@ from glob import glob
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
+try:
+    import quiet_subprocess  # Windows: git·cmd 실행 때 검은 창이 뜨지 않게
+except ImportError:
+    from scripts import quiet_subprocess
+quiet_subprocess.install()
 
 # Allow importing workflow module from project root
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -42,6 +47,7 @@ from workflow.jira_plan_register import (
     validate_plan,
 )
 from workflow.task_provider import get_task_provider
+from scripts import hub_routes
 
 PORT = 18923
 PROJECT_KEY_DEFAULT = "APPL"
@@ -443,6 +449,72 @@ def _read_body(handler: BaseHTTPRequestHandler) -> dict:
         return {}
 
 
+def _trusted_extension_origin(handler: BaseHTTPRequestHandler) -> bool:
+    """Chrome/Edge 확장의 service worker 요청은 Origin 이 chrome-extension://<id> 로 온다.
+
+    웹 페이지는 이 Origin 을 위조할 수 없으므로 CSRF 토큰 대신 허용한다.
+    AUTOREPORT_EXTENSION_IDS(쉼표 구분)가 있으면 그 확장 ID 만 허용한다.
+    """
+    origin = (handler.headers.get("Origin") or "").strip()
+    if not origin.startswith("chrome-extension://"):
+        return False
+    allowed = [x.strip() for x in os.environ.get("AUTOREPORT_EXTENSION_IDS", "").split(",") if x.strip()]
+    return not allowed or origin.split("://", 1)[1].strip("/") in allowed
+
+
+def _portal_suggestions() -> list[dict]:
+    """옛 리포트 생성기의 Jira 제안은 더 만들지 않으므로 폰 포털에도 보내지 않는다 (남은 것은 포털에서 정리된다)."""
+    return []
+
+
+def _legacy_portal_suggestions() -> list[dict]:
+    """Pending Jira suggestions across projects for the phone portal (newest file per project)."""
+    projects = {p.name for p in (REPO_ROOT / "reports" / "projects").glob("*") if p.is_dir()}
+    projects.add("Release_claude")
+    entries: list[dict] = []
+    for project in sorted(projects):
+        path = _find_project_suggestions_file(project)
+        if not path:
+            continue
+        data = _read_suggestions_path(path)
+        for suggestion in data.get("suggestions", []) or []:
+            if suggestion.get("status") in ("pending", "failed") and suggestion.get("id"):
+                entries.append({"nsid": f"{project}-{suggestion['id']}", "project": project,
+                                "date": str(data.get("date") or ""), "record": suggestion})
+    return entries
+
+
+def _portal_local_post(path: str, body: dict) -> tuple[int, dict]:
+    """Call this proxy's own approve/reject route so phone approvals reuse every server-side check."""
+    import urllib.error
+    import urllib.request
+
+    request = urllib.request.Request(
+        f"http://127.0.0.1:{PORT}{path}",
+        data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+        headers={"Content-Type": "application/json", "X-Proxy-Token": PROXY_TOKEN},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=180) as response:
+            return response.status, json.loads(response.read().decode("utf-8") or "{}")
+    except urllib.error.HTTPError as exc:
+        try:
+            return exc.code, json.loads(exc.read().decode("utf-8") or "{}")
+        except Exception:
+            return exc.code, {}
+
+
+def _hub_ctx() -> "hub_routes.HubContext":
+    return hub_routes.HubContext(
+        json_response=_json_response,
+        csrf_script=_csrf_inject_script,
+        provider_getter=lambda: provider,
+        suggestions_loader=_load_suggestions,
+        last_error=_last_error,
+    )
+
+
 class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_OPTIONS(self):
@@ -454,6 +526,8 @@ class ProxyHandler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         parsed = urlparse(self.path)
+        if hub_routes.handle_get(self, parsed, _hub_ctx()):
+            return
         if parsed.path == "/api/sprint/tasks":
             qs = parse_qs(parsed.query)
             sprint_id = qs.get("sprint_id", [None])[0]
@@ -511,34 +585,11 @@ class ProxyHandler(BaseHTTPRequestHandler):
             _json_response(self, {"date": data.get("date", ""), "suggestions": pending})
 
         elif parsed.path in ("/", "/dashboard", "/portfolio"):
-            # Serve latest dashboard HTML via HTTP (avoids file:// CORS issues)
-            if parsed.path == "/portfolio":
-                pattern = str(REPO_ROOT / "reports" / "portfolio" / "*-multi-project-dashboard.html")
-                files = sorted(glob(pattern), reverse=True)
-                dashboard = Path(files[0]) if files else None
-            else:
-                dashboard = _find_latest_dashboard()
-            if dashboard and dashboard.exists():
-                # Inject the per-process CSRF token at serve time so the STATIC dashboard
-                # never needs regeneration — old and new dashboards both get a live token,
-                # and a proxy restart only needs a page reload. file:// access (unused) is
-                # not injected and so cannot write, which is the intended CSRF posture.
-                html = dashboard.read_bytes().decode("utf-8", errors="replace")
-                inject = _csrf_inject_script()
-                if "<head>" in html:
-                    html = html.replace("<head>", "<head>" + inject, 1)
-                elif "<body>" in html:
-                    html = html.replace("<body>", "<body>" + inject, 1)
-                else:
-                    html = inject + html
-                body = html.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            else:
-                _json_response(self, {"error": "no dashboard found"}, 404)
+            # 옛 정적 대시보드(9월에 생성이 멈춤)는 킴스 허브와 새 리포트 화면으로 넘긴다.
+            self.send_response(302)
+            self.send_header("Location", "/hub/report" if parsed.path == "/portfolio" else "/hub")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         else:
             _json_response(self, {"error": "not found"}, 404)
@@ -552,8 +603,12 @@ class ProxyHandler(BaseHTTPRequestHandler):
         # require the per-process token the proxy injected into the dashboard. A
         # cross-origin attacker page can't read it → drive-by Jira mutation is rejected.
         # A stale page (old token after a restart) gets a clear "reload" message.
-        if self.headers.get("X-Proxy-Token") != PROXY_TOKEN:
+        token_ok = self.headers.get("X-Proxy-Token") == PROXY_TOKEN
+        if not token_ok and not _trusted_extension_origin(self):
             _json_response(self, {"ok": False, "error": "forbidden — 페이지를 새로고침하세요 (토큰 만료/누락)"}, 403)
+            return
+
+        if hub_routes.handle_post(self, path, body, _hub_ctx(), token_ok=token_ok):
             return
 
         # POST /api/regenerate
@@ -1212,6 +1267,11 @@ def _port_in_use(host: str, port: int, timeout: float = 0.6) -> bool:
 
 if __name__ == "__main__":
     import os
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="backslashreplace")
+        except Exception:
+            pass
     # Duplicate-instance guard. The `--allow-takeover` flag is set by the
     # /api/proxy/restart endpoint when it spawns a successor: that flow
     # legitimately needs to bind while the parent is still listening, and
@@ -1223,6 +1283,7 @@ if __name__ == "__main__":
     server = _ReusableHTTPServer(("127.0.0.1", PORT), ProxyHandler)
     print(f"Jira proxy server running at http://localhost:{PORT} (pid={os.getpid()})")
     print(f"Endpoints:")
+    print(f"  GET  /hub                            (work hub, one-screen dashboard)")
     print(f"  GET  /api/sprint/tasks?sprint_id=152")
     print(f"  GET  /api/suggestions?date=2026-04-08")
     print(f"  POST /api/issue/{{key}}/comment        (body: comment, description)")
@@ -1234,6 +1295,13 @@ if __name__ == "__main__":
     print(f"  POST /api/suggestions/{{id}}/reject")
     print(f"  POST /api/regenerate                   (start multi-project regen)")
     print(f"  GET  /api/regenerate/status            (poll progress)")
+    try:
+        portal_sync = hub_routes._portal_module()
+        if portal_sync.start_background(lambda: provider, _last_error,
+                                        suggestions=_portal_suggestions, local_post=_portal_local_post):
+            print("  portal sync: on (phone/watch approvals)")
+    except Exception as exc:
+        print(f"  portal sync: off ({exc})")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

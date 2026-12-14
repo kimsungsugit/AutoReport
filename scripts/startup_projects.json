@@ -2,7 +2,7 @@
   "projects": [
     {
       "name": "GreencoreMaster",
-      "path": "D:/Project/Program/GreencoreMaster",
+      "path": "C:/Project/GreencoreMaster",
       "profile": "desktop_app",
       "enabled": true,
       "jira": {
@@ -11,7 +11,8 @@
         "auto_plan": true,
         "plan_horizon_days": 7,
         "report_required": "yes"
-      }
+      },
+      "auto_commit": false
     },
     {
       "name": "AutoReport",

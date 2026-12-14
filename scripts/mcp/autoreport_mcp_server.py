@@ -112,11 +112,26 @@ def _previous_business_day(d: date) -> date:
 # ---------------------------------------------------------------------------
 # MCP Server definition
 # ---------------------------------------------------------------------------
-server = Server("autoreport")
+HUB_ONLY = os.environ.get("AUTOREPORT_MCP_SCOPE", "").lower() == "hub"
+server = Server("kims-hub" if HUB_ONLY else "autoreport")
+
+sys.path.insert(0, str(SCRIPT_DIR))
+import hub_tools  # noqa: E402  (업무 허브 도구: 상태·승인 큐·활동·주간보고)
+
+sys.path.insert(0, str(SCRIPT_DIR.parent))
+import quiet_subprocess  # noqa: E402  (Windows: 도구가 git 등을 부를 때 검은 창이 뜨지 않게)
+
+quiet_subprocess.install()
+
+
+def _hub_tools() -> list[Tool]:
+    return [Tool(name=spec["name"], description=spec["description"], inputSchema=spec["inputSchema"]) for spec in hub_tools.TOOL_SPECS]
 
 
 @server.list_tools()
 async def list_tools() -> list[Tool]:
+    if HUB_ONLY:
+        return _hub_tools()
     return [
         Tool(
             name="list_projects",
@@ -252,7 +267,7 @@ async def list_tools() -> list[Tool]:
                 "required": ["action", "project_name"],
             },
         ),
-    ]
+    ] + _hub_tools()
 
 
 @server.call_tool()
@@ -265,6 +280,8 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[TextContent]:
 
 
 def _dispatch(name: str, args: dict[str, Any]) -> str:
+    if HUB_ONLY:
+        return hub_tools.HANDLERS[name](args) if name in hub_tools.HANDLERS else f"Unknown tool: {name}"
     if name == "list_projects":
         return _handle_list_projects()
     if name == "generate_all_reports":
@@ -281,6 +298,8 @@ def _dispatch(name: str, args: dict[str, Any]) -> str:
         return _handle_auto_commit(args)
     if name == "update_project_config":
         return _handle_update_config(args)
+    if name in hub_tools.HANDLERS:
+        return hub_tools.HANDLERS[name](args)
     return f"Unknown tool: {name}"
 
 
