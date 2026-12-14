@@ -486,7 +486,7 @@ def start_meeting_job(cmd: str, device_id: str = "") -> dict[str, Any]:
 
 
 SYSTEM_LOG = REPO_ROOT / "reports" / "schedule" / "system_setup.log"
-SYSTEM_CMDS = ("window", "window_restart", "power", "check", "mcp_check", "git_publish")
+SYSTEM_CMDS = ("window", "window_restart", "power", "check", "mcp_check", "git_publish", "git_merge_main")
 _system_proc: subprocess.Popen | None = None
 
 
@@ -989,7 +989,7 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
             ctx.json_response(handler, {"ok": False, "error": f"{type(exc).__name__}: {exc}"[:300]})
         return True
     if path in ("/api/system/window", "/api/system/window_restart", "/api/system/power", "/api/system/check", "/api/system/mcp_check",
-                "/api/system/git_publish"):
+                "/api/system/git_publish", "/api/system/git_merge_main"):
         if not token_ok:
             ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 실행할 수 있습니다"}, 403)
             return True

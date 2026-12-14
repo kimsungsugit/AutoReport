@@ -271,6 +271,42 @@ def cmd_git_publish() -> int:
     return 1 if failed else 0
 
 
+def cmd_git_merge_main() -> int:
+    """git_publish.json 의 저장소마다 작업 브랜치를 main 에 앞으로 감기(fast-forward)로만 합치고 push, 노트북은 main 으로 돌린다."""
+    import json as _json
+
+    spec = _json.loads(PUBLISH_SPEC.read_text(encoding="utf-8"))
+    failed = 0
+    for item in spec.get("repos") or []:
+        repo, branch = str(item["repo"]), str(item["branch"])
+        say(f"=== {repo}")
+        code, out = git(repo, "fetch", "origin", timeout=300)
+        if code != 0:
+            say(f"[실패] fetch: {out[-300:]}")
+            failed += 1
+            continue
+        if git(repo, "merge-base", "--is-ancestor", "origin/main", branch)[0] != 0:
+            say("[멈춤] GitHub 의 main 에 이 브랜치에 없는 커밋이 있어 앞으로 감기로 합칠 수 없습니다. 손으로 확인이 필요합니다")
+            failed += 1
+            continue
+        _, dirty = git(repo, "status", "--porcelain", "--untracked-files=no")
+        if dirty:
+            say(f"[멈춤] 커밋 안 한 변경이 있습니다: {dirty.splitlines()[:5]}")
+            failed += 1
+            continue
+        for args in (("switch", "main"), ("merge", "--ff-only", branch), ("push", "origin", "main")):
+            code, out = git(repo, *args, timeout=300)
+            say(f"[{' '.join(args)}] {'성공' if code == 0 else '실패'}: " + " | ".join(out.splitlines()[-2:]))
+            if code != 0:
+                failed += 1
+                break
+        _, head = git(repo, "log", "-1", "--oneline", "main")
+        _, remote = git(repo, "rev-parse", "--short", "origin/main")
+        _, current = git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+        say(f"[결과] 지금 브랜치 {current}, main {head}, origin/main {remote}")
+    return 1 if failed else 0
+
+
 def ac_value(subgroup: str, setting: str) -> str:
     code, out = run(["powercfg", "/qh", "SCHEME_CURRENT", subgroup, setting], timeout=30)
     values = re.findall(r"AC[^\n:]*:\s*(0x[0-9a-fA-F]+)", out)
@@ -325,7 +361,8 @@ def main() -> int:
         say("Windows 에서만 실행합니다")
         return 1
     cmd = sys.argv[1] if len(sys.argv) > 1 else "check"
-    handlers = {"window": cmd_window, "window_restart": cmd_window_restart, "power": cmd_power, "check": cmd_check, "mcp_check": cmd_mcp_check, "git_publish": cmd_git_publish}
+    handlers = {"window": cmd_window, "window_restart": cmd_window_restart, "power": cmd_power, "check": cmd_check, "mcp_check": cmd_mcp_check, "git_publish": cmd_git_publish,
+                "git_merge_main": cmd_git_merge_main}
     if cmd not in handlers:
         say(f"알 수 없는 명령: {cmd}")
         return 2

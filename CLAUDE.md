@@ -251,4 +251,5 @@ python scripts/auto_commit_push.py --dry-run
   시작할 때 install() 해서 모든 subprocess 에 CREATE_NO_WINDOW 를 붙인다 (git 실행 때 cmd 창이 뜨던 문제). 새 콘솔·DETACHED 를 고른 호출은 그대로.
 - 커밋·push(사용자가 요청할 때만): reports/schedule/git_publish.json(저장소·브랜치·메시지·빼기 목록)을 쓰고 허브 `POST /api/system/git_publish`.
   Windows 의 git(사용자 GitHub 로그인)으로 기본 브랜치면 새 브랜치로 바꿔 커밋하고 push 한다. 결과는 `GET /api/system`.
+  main 에 합치기: `POST /api/system/git_merge_main` (앞으로 감기로만, GitHub main 이 앞서 있거나 커밋 안 한 변경이 있으면 멈춤), 노트북은 main 으로 돌아온다.
 
