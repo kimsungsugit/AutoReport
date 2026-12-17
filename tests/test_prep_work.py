@@ -15,7 +15,7 @@ def prep(tmp_path, monkeypatch):
     monkeypatch.setattr(prep_work, "PREP_DIR", tmp_path / "prep")
     monkeypatch.setattr(prep_work, "QUEUE_JSON", tmp_path / "prep" / "queue.json")
     sent, jobs = [], []
-    monkeypatch.setattr(prep_work, "notify", lambda title, msg: sent.append((title, msg)))
+    monkeypatch.setattr(prep_work, "notify", lambda title, msg, **kw: sent.append((title, msg)))
     monkeypatch.setattr(prep_work, "_enqueue", lambda item, comment="": jobs.append((item["kind"], item["id"], comment)))
     return {"sent": sent, "jobs": jobs, "tmp": tmp_path}
 
@@ -59,6 +59,7 @@ def test_ready_without_files_refused_and_redo_requeues_with_comment(prep):
 
 
 def test_scan_picks_mail_doc_meeting_code(prep, monkeypatch, tmp_path):
+    monkeypatch.setenv("PREP_MAIL_REPLY_AUTO", "1")
     today = date(2026, 12, 14)
     repo = tmp_path / "repo"
     repo.mkdir()

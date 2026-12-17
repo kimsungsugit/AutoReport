@@ -28,7 +28,7 @@ ACTIVITY_DIR = REPO_ROOT / "reports" / "activity"
 REBUILD_SECONDS = 600
 COMMIT_DAYS = 365
 ACTIVITY_DAYS = 180
-SOURCE_LABELS = {"commit": "커밋", "mail": "메일", "jira": "Jira", "doc": "문서", "activity": "활동", "file": "파일", "gw": "결재"}
+SOURCE_LABELS = {"commit": "커밋", "mail": "메일", "jira": "Jira", "doc": "문서", "activity": "활동", "file": "파일", "gw": "결재", "attach": "메일 첨부"}
 TEXT_SUFFIXES = {".md", ".txt", ".json", ".csv", ".html"}
 _lock = threading.Lock()
 
@@ -125,6 +125,11 @@ def collect_gw() -> list[tuple]:
     return rows
 
 
+def collect_attach() -> list[tuple]:
+    """메일 첨부(mail_attach 가 PC 에 저장한 것): 파일 이름·보낸 사람·제목 + 뽑은 글자."""
+    return _sib("mail_attach").search_rows()
+
+
 def collect_activity(days: int = ACTIVITY_DAYS) -> list[tuple]:
     rows = []
     if not ACTIVITY_DIR.exists():
@@ -153,7 +158,7 @@ def _connect() -> sqlite3.Connection:
 def rebuild(rows: list[tuple] | None = None) -> int:
     if rows is None:
         rows = []
-        for fn in (collect_commits, collect_mails, collect_jira, collect_docs, collect_activity, collect_files, collect_gw):
+        for fn in (collect_commits, collect_mails, collect_jira, collect_docs, collect_activity, collect_files, collect_gw, collect_attach):
             try:
                 rows += fn()
             except Exception:

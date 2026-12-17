@@ -1282,6 +1282,34 @@ if __name__ == "__main__":
         sys.exit(0)
     server = _ReusableHTTPServer(("127.0.0.1", PORT), ProxyHandler)
     print(f"Jira proxy server running at http://localhost:{PORT} (pid={os.getpid()})")
+    # Single-instance guard (2026-12-17): Windows lets two processes bind the same
+    # port with SO_REUSEADDR, and a restart that overlapped another start left two
+    # hubs running (double portal sync, double Telegram messages). The newest
+    # instance writes its pid here; any other instance that sees a different pid exits.
+    _PID_FILE = REPO_ROOT / "reports" / ".proxy.pid"
+    try:
+        _PID_FILE.write_text(str(os.getpid()), encoding="ascii")
+    except OSError:
+        pass
+
+    def _single_instance_watch() -> None:
+        import threading as _th
+        while True:
+            time.sleep(15)
+            try:
+                owner = _PID_FILE.read_text(encoding="ascii").strip()
+            except OSError:
+                continue
+            if owner and owner != str(os.getpid()):
+                print(f"jira_proxy: newer instance pid={owner} took over -- exiting pid={os.getpid()}")
+                try:
+                    server.socket.close()
+                except Exception:
+                    pass
+                os._exit(0)
+
+    import threading as _threading
+    _threading.Thread(target=_single_instance_watch, name="single-instance", daemon=True).start()
     print(f"Endpoints:")
     print(f"  GET  /hub                            (work hub, one-screen dashboard)")
     print(f"  GET  /api/sprint/tasks?sprint_id=152")

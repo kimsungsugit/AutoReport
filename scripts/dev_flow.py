@@ -192,6 +192,24 @@ def start_stage(project: dict[str, Any], stage: str, comment: str = "") -> dict[
     return item
 
 
+RESTARTABLE = ("req", "plan", "design", "manual", "slides")
+
+
+def restart_stage(pid: str, stage: str, comment: str = "", via: str = "hub") -> dict[str, Any]:
+    """산출물 한 단계를 다시 만들게 맡긴다(PC·폰 공통). 이미 준비 중이면 아무것도 안 한다."""
+    project = load(pid)
+    if not project:
+        raise KeyError(pid)
+    if stage not in RESTARTABLE:
+        raise ValueError("다시 만들 수 있는 단계가 아닙니다")
+    current = (project.get("stages") or {}).get(stage) or {}
+    pending = _sib("prep_work").get(current.get("prep_id", "")) if current.get("prep_id") else None
+    if pending and pending.get("status") in ("preparing", "review"):
+        return {"ok": False, "prep_id": pending["id"], "error": "이미 준비 중이거나 승인 대기입니다. 승인 대기에서 '다시 준비'를 쓰세요", "via": via}
+    item = start_stage(project, stage, comment=str(comment or "")[:300])
+    return {"ok": bool(item), "prep_id": item["id"] if item else "", "error": "" if item else "이미 준비 중입니다", "via": via}
+
+
 def request_change(pid: str, text: str, via: str = "hub") -> dict[str, Any]:
     project = load(pid)
     if not project:
@@ -310,15 +328,18 @@ def _render(project: dict[str, Any], stage: str, md_path: Path) -> list[str]:
         hist.mkdir(exist_ok=True)
         shutil.copy2(folder / f"{base}.md", hist / f"{base}_v{max(1, version - 1)}_{datetime.now():%Y%m%d%H%M}.md")
     (folder / f"{base}.md").write_text(text, encoding="utf-8")
+    images = md_path.parent / "images"
+    if images.is_dir() and images.resolve() != (folder / "images").resolve():
+        shutil.copytree(images, folder / "images", dirs_exist_ok=True)
     title = f"{project['name']} {LABEL[stage]}"
     meta = f"{version}판 · {date.today().isoformat()} · 요구사항 {project.get('req_version', 1)}판 기준"
     out = [str(folder / f"{base}.md")]
     if stage == "slides":
-        (folder / f"{base}.html").write_text(doc_html.render_slides(title, text), encoding="utf-8")
+        (folder / f"{base}.html").write_text(doc_html.render_slides(title, text, folder), encoding="utf-8")
         (folder / f"{base}.json").write_text(json.dumps(doc_html.slides_outline(text), ensure_ascii=False, indent=1), encoding="utf-8")
         out += [str(folder / f"{base}.html"), str(folder / f"{base}.json")]
     else:
-        (folder / f"{base}.html").write_text(doc_html.render_doc(title, text, meta), encoding="utf-8")
+        (folder / f"{base}.html").write_text(doc_html.render_doc(title, text, meta, folder), encoding="utf-8")
         out.append(str(folder / f"{base}.html"))
     for path in out:
         if path.endswith((".md", ".html")):

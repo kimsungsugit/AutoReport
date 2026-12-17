@@ -64,7 +64,7 @@ def my_dirs() -> list[Path]:
     else:
         home = Path(os.environ.get("USERPROFILE") or Path.home())
         candidates = [home / "Documents", home / "Desktop", home / "OneDrive" / "Documents", home / "OneDrive" / "문서",
-                      home / "OneDrive" / "Desktop", home / "OneDrive" / "바탕 화면"]
+                      home / "OneDrive" / "Desktop", home / "OneDrive" / "바탕 화면", home / "Downloads"]
     out: list[Path] = []
     for p in candidates:
         try:
@@ -77,7 +77,7 @@ def my_dirs() -> list[Path]:
 
 def _root_label(root: Path) -> str:
     name = root.name
-    return {"Documents": "문서", "Desktop": "바탕 화면"}.get(name, name)
+    return {"Documents": "문서", "Desktop": "바탕 화면", "Downloads": "다운로드"}.get(name, name)
 
 
 def scan_folders(dirs: list[Path] | None = None, now: float | None = None) -> list[dict[str, Any]]:
@@ -201,9 +201,20 @@ def open_path(identifier: str) -> dict[str, Any]:
 def mails(limit: int = MAIL_LIMIT) -> list[dict[str, Any]]:
     data = _safe(lambda: _sib("mail_log").load(), {"mails": {}})
     rows = sorted(data.get("mails", {}).items(), key=lambda kv: kv[1].get("date", ""), reverse=True)[:limit]
-    return [{"id": _fid("mail", key), "subject": m.get("subject", ""), "from": m.get("from_name") or m.get("from_email") or "",
-             "email": m.get("from_email", ""), "date": m.get("date", ""), "seen": bool(m.get("seen")), "attach": bool(m.get("attach")),
-             "preview": str(m.get("preview") or "")[:300], "box": m.get("box", "")} for key, m in rows]
+    ma = _safe(lambda: _sib("mail_actions"), None)
+    asked = _safe(lambda: ma._read_offers().get("mails") or {}, {}) if ma else {}
+    att = _safe(lambda: _sib("mail_attach"), None)
+    out = []
+    for key, m in rows:
+        fid = _fid("mail", key)
+        extra = _safe(lambda: ma.view(m), {}) if ma else {}
+        out.append({"id": fid, "subject": m.get("subject", ""), "from": m.get("from_name") or m.get("from_email") or "",
+                    "email": m.get("from_email", ""), "date": m.get("date", ""), "seen": bool(m.get("seen")), "attach": bool(m.get("attach")),
+                    "preview": str(m.get("preview") or "")[:300], "box": m.get("box", ""),
+                    "reply": extra.get("reply") or [], "guess": extra.get("guess"), "has_body": bool(extra.get("has_body")),
+                    "answer": str((asked.get(fid) or {}).get("answer") or ""),
+                    "files": _safe(lambda: att.for_mail(fid), []) if att else []})
+    return out
 
 
 # --- 작업·일정 -------------------------------------------------------------------
@@ -275,7 +286,7 @@ def set_trip_place(doc_id: str, place: str) -> dict[str, Any]:
     if not doc_id:
         return {"ok": False, "error": "근태 번호가 없습니다"}
     places = _read(PLACES_JSON, {})
-    place = str(place or "").strip()[:80]
+    place = str(place or "").strip()[:200]
     if place:
         places[doc_id] = {"place": place, "by": "me", "at": datetime.now().isoformat(timespec="seconds")}
     else:
@@ -294,8 +305,11 @@ def leave_view(year: int | None = None) -> dict[str, Any]:
         place, by = "", ""
         if r.get("kind") == "trip":
             mine = places.get(str(r.get("doc_id")))
+            doc = r.get("trip") or {}
             if mine:
                 place, by = mine.get("place", ""), "me"
+            elif doc.get("place") or doc.get("reason"):
+                place, by = doc.get("place") or doc["reason"], "doc"
             else:
                 start, end = r.get("date", ""), r.get("end") or r.get("date", "")
                 names = []
@@ -304,13 +318,20 @@ def leave_view(year: int | None = None) -> dict[str, Any]:
                         names += [x["name"] + (f" ({x['place']})" if x.get("place") else "") for x in rows if x.get("kind") in ("visit", "meeting", "")]
                 if names:
                     place, by = ", ".join(dict.fromkeys(names))[:120], "visit"
-        items.append({"id": str(r.get("doc_id")), "kind": r.get("kind"), "label": r.get("label") or "", "date": r.get("date", ""),
-                      "end": r.get("end") or r.get("date", ""), "days": r.get("days", 0), "status": r.get("status", ""),
-                      "place": place, "place_by": by, "source": r.get("source", "groupware")})
+        item = {"id": str(r.get("doc_id")), "kind": r.get("kind"), "label": r.get("label") or "", "date": r.get("date", ""),
+                "end": r.get("end") or r.get("date", ""), "days": r.get("days", 0), "status": r.get("status", ""),
+                "place": place, "place_by": by, "source": r.get("source", "groupware")}
+        if r.get("kind") == "trip":
+            item["route"] = _safe(lambda: _sib("trip_route").summary(_sib("trip_route").get(item["id"])), None)
+            doc = r.get("trip") or {}
+            item.update(direct_out=bool(doc.get("direct_out")), direct_in=bool(doc.get("direct_in")), doc_read=bool(doc),
+                        doc_place=doc.get("place", ""), times=" ~ ".join(x for x in (doc.get("start_time"), doc.get("end_time")) if x))
+        items.append(item)
     items.sort(key=lambda r: r["date"], reverse=True)
     return {"year": s.get("year"), "used": s.get("used_days"), "total": s.get("total_days"), "remaining": s.get("remaining_days"),
             "scheduled": s.get("scheduled_days") or 0, "pending": s.get("pending_days"), "official": s.get("official"), "trip_count": s.get("trip_count"), "trip_days": s.get("trip_days"),
-            "months": s.get("months") or [], "items": items, "upcoming": [x.get("doc_id") for x in s.get("upcoming") or []]}
+            "months": s.get("months") or [], "items": items, "upcoming": [x.get("doc_id") for x in s.get("upcoming") or []],
+            "trip_defaults": _safe(lambda: _sib("trip_route").settings(), {})}
 
 
 def _refresh_visits() -> None:

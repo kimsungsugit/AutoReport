@@ -1,7 +1,11 @@
 import json
 import os
+import shutil
+import subprocess
 import time
 from pathlib import Path
+
+import pytest
 
 from scripts import app_data, kims_app
 
@@ -111,3 +115,35 @@ def test_visit_events_waits_once_then_refreshes_in_background(monkeypatch):
             break
         time.sleep(0.02)
     assert app_data._visit_cache["items"][0]["title"] == "회의2" and not app_data._visit_cache["busy"]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node 없음")
+def test_mail_summary_rules_in_app():
+    html = kims_app.render_app_html("pc")
+    assert "data-mail-sum" in html and "kh-sum-opt" in kims_app.render_app_html("cloud")
+    block = html[html.index("/* ---------- 메일 요약"):html.index("  function msumItem(")]
+    mails = [
+        {"id": "m1", "from": "이류환", "email": "a@x", "subject": "견적서 검토 요청", "preview": "12/17까지 회신 부탁드립니다", "date": "2026-12-15 08:10:00", "seen": False, "attach": False, "box": "INBOX"},
+        {"id": "m2", "from": "권하은", "email": "b@x", "subject": "RE: 견적서 검토 요청", "preview": "확인했습니다", "date": "2026-12-15 08:30:00", "seen": True, "attach": True, "box": "INBOX"},
+        {"id": "m3", "from": "현보 MES", "email": "no-reply@hyunbo.com", "subject": "근태 알림(20261215)", "preview": "", "date": "2026-12-15 09:10:01", "seen": True, "attach": False, "box": "INBOX"},
+        {"id": "m4", "from": "이찬현", "email": "c@keyence", "subject": "(광고) 측정기 소개", "preview": "", "date": "2026-12-15 09:11:54", "seen": True, "attach": False, "box": "INBOX"},
+        {"id": "m5", "from": "조승민", "email": "d@x", "subject": "회의 일정 안내", "preview": "", "date": "2026-12-14 17:00:00", "seen": True, "attach": False, "box": "INBOX"},
+        {"id": "m6", "from": "김성수", "email": "me@x", "subject": "보고드립니다", "preview": "", "date": "2026-12-15 08:00:00", "seen": True, "attach": False, "box": "SENT"},
+        {"id": "m7", "from": "조재윤", "email": "e@x", "subject": "［ 공 지 ］ AI 콘테스트 개최", "preview": "12/19까지 응모 바랍니다", "date": "2026-12-15 07:00:00", "seen": True, "attach": False, "box": "INBOX"},
+        {"id": "m8", "from": "인사총무팀", "email": "hr@x", "subject": "[연차현황] 연차 사용현황 안내_발신전용", "preview": "확인 바랍니다", "date": "2026-12-15 06:00:00", "seen": True, "attach": False, "box": "INBOX"},
+    ]
+    harness = ("var S = {mail: {seg: 'all', q: ''}}; var MAILS = " + json.dumps(mails, ensure_ascii=False) + ";\n"
+               "function D() { return {mails: MAILS}; } function pad(n) { return (n < 10 ? '0' : '') + n; }\n"
+               "function iso(d) { return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }\n"
+               "function today() { return new Date(2026, 11, 15); } function addDays(d, n) { return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n); }\n"
+               "function md(d) { return (d.getMonth() + 1) + '/' + d.getDate(); } function mailItems() { return MAILS; }\n"
+               + block +
+               "var sc = msumScopes(), g = msumDigest(sc[0].list);\n"
+               "console.log(JSON.stringify({counts: sc.map(function (s) { return [s.key, s.list.length]; }), auto: g.auto.map(function (m) { return m.id; }),"
+               " first: g.first.map(function (x) { return [x.m.id, x.tags.map(function (t) { return t[0]; }), x.due]; }),"
+               " rest: g.rest.map(function (x) { return x.m.id; }), notice: g.notice.map(function (x) { return [x.m.id, x.due]; }), threads: g.threads.map(function (t) { return [t.title, t.mails.length]; }), unread: g.unread}));\n")
+    out = json.loads(subprocess.run(["node", "-e", harness], capture_output=True, text=True, timeout=30, check=True).stdout)
+    assert out["counts"] == [["today", 6], ["unread", 1], ["yesterday", 1], ["week", 7], ["attach", 1], ["view", 8]]
+    assert out["auto"] == ["m3", "m4", "m8"] and out["rest"] == ["m2"] and out["unread"] == 1 and out["notice"] == [["m7", "12/19까지"]]
+    assert out["first"] == [["m1", ["요청", "회신", "검토"], "12/17까지"]]
+    assert out["threads"] == [["견적서 검토 요청", 2]]

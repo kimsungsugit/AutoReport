@@ -140,6 +140,7 @@ APP_BODY = r"""
     <section class="kh-view" data-view="mail" aria-labelledby="mTitle">
       <div class="kh-vhead">
         <h2 class="kh-vtitle" id="mTitle">메일</h2>
+        <button class="kh-btn kh-btn--sm kh-btn--primary" type="button" data-mail-sum aria-haspopup="dialog">메일 요약</button>
         <div class="kh-seg" id="mSeg"></div>
         <input class="kh-search" id="mSearch" type="search" placeholder="제목·보낸 사람 찾기" aria-label="메일 찾기">
         <div class="kh-pager" id="mPager"></div>
@@ -429,7 +430,7 @@ APP_BODY = r"""
   function dl(rows) { return '<dl class="kh-dl">' + rows.map(function (r) { return '<dt>' + r[0] + '</dt><dd>' + r[1] + '</dd>'; }).join('') + '</dl>'; }
 
   /* ---------- 승인 ---------- */
-  var PREP_TONE = { mail_reply: 'green', doc: 'beam', code: 'violet', dev_req: 'amber', dev_plan: 'amber', dev_design: 'beam', dev_manual: 'beam', dev_slides: 'beam', dev_change: 'red' };
+  var PREP_TONE = { mail_reply: 'green', doc: 'beam', code: 'violet', dev_req: 'amber', dev_plan: 'amber', dev_design: 'beam', dev_manual: 'beam', dev_slides: 'beam', dev_change: 'red', gw_submit: 'amber' };
   var PREP_STATUS = { preparing: ['준비 중', ''], review: ['승인 대기', 'violet'], approved: ['완료', 'green'], dismissed: ['필요 없음', ''], failed: ['실패', 'red'] };
   var PREP_ACT = { approve: '최종 완료 승인', redo: '다시 준비', dismiss: '필요 없음' };
   function renderApprovals() {
@@ -456,7 +457,7 @@ APP_BODY = r"""
     var sub = [p.due ? '기한 ' + md(p.due) : '', (p.files || []).length ? '파일 ' + p.files.length + '개' : '', p.branch ? '브랜치 ' + p.branch : '', p.note || ''].filter(Boolean).join(' · ');
     return '<li class="kh-appr" data-prep="' + esc(p.id) + '"><div class="kh-appr-main"><span class="kh-appr-meta"><span class="kh-chip kh-chip--' + (PREP_TONE[p.kind] || 'beam') + '">' + esc(p.label) + '</span>' +
       '<span class="kh-chip' + (st[1] ? ' kh-chip--' + st[1] : '') + '">' + esc(st[0]) + '</span></span><span class="kh-appr-title">' + esc(p.title) + '</span><span class="kh-appr-change">' + esc(sub) + '</span></div>' +
-      '<div class="kh-appr-actions">' + (p.status === 'review' && !p.pending_action ? '<button class="kh-btn kh-btn--primary" type="button" data-prep-act="approve" data-id="' + esc(p.id) + '">최종 완료 승인</button>' : '') +
+      '<div class="kh-appr-actions">' + (p.status === 'review' && !p.pending_action ? '<button class="kh-btn kh-btn--primary" type="button" data-prep-act="approve" data-id="' + esc(p.id) + '">' + (p.kind === 'gw_submit' ? '승인하고 상신' : '최종 완료 승인') + '</button>' : '') +
       '<button class="kh-btn" type="button" data-prep-open="' + esc(p.id) + '">자세히</button></div></li>';
   }
   function diffHtml(text) {
@@ -492,16 +493,18 @@ APP_BODY = r"""
       var acts = '';
       if (f.role === 'reply') acts += '<button class="kh-btn kh-btn--sm" type="button" data-copy="subject">제목 복사</button><button class="kh-btn kh-btn--sm" type="button" data-copy="body">본문 복사</button>';
       else if (f.role === 'attachment' || f.role === 'doc' || f.role === 'plan') acts += '<button class="kh-btn kh-btn--sm" type="button" data-copy="all">내용 복사</button>';
+      if (String(p.kind || '').indexOf('dev_') === 0 && /\.md$/i.test(f.name || '')) acts += '<a class="kh-btn kh-btn--sm kh-btn--primary" href="/hub/prep/' + esc(p.id) + '/doc/' + fileIdx + '" target="_blank" rel="noopener">문서로 보기 (그림 포함)</a>';
       if (MODE === 'pc') acts += '<button class="kh-btn kh-btn--sm" type="button" data-prep-fopen="' + esc(p.id) + '" data-i="' + fileIdx + '">PC에서 열어 고치기</button>';
       html += '<div class="kh-actions kh-actions--tight">' + acts + '</div>';
     } else html += '<p class="kh-soft">' + (p.status === 'preparing' ? 'Claude 예약 작업(평일 8:40·12:40·17:40)이 준비하는 중입니다.' : '파일이 없습니다.') + '</p>';
     if (!p.pending_action && (p.status === 'review' || p.status === 'preparing' || p.status === 'failed')) {
       html += '<label class="kh-label" for="prepComment">다시 준비할 때 남길 말 (선택)</label><textarea class="kh-textarea" id="prepComment" rows="2" maxlength="300" placeholder="예: 기한을 12/20으로, 표를 더 짧게"></textarea>' +
-        '<div class="kh-actions">' + (p.status === 'review' ? '<button class="kh-btn kh-btn--primary" type="button" data-prep-act="approve" data-id="' + esc(p.id) + '">최종 완료 승인</button>' : '') +
+        '<div class="kh-actions">' + (p.status === 'review' ? '<button class="kh-btn kh-btn--primary" type="button" data-prep-act="approve" data-id="' + esc(p.id) + '">' + (p.kind === 'gw_submit' ? '승인하고 상신' : '최종 완료 승인') + '</button>' : '') +
         '<button class="kh-btn" type="button" data-prep-act="redo" data-id="' + esc(p.id) + '">다시 준비</button>' +
         '<button class="kh-btn kh-btn--danger" type="button" data-prep-act="dismiss" data-id="' + esc(p.id) + '">필요 없음</button></div>' +
         (p.kind === 'code' && p.status === 'review' ? '<p class="kh-soft">승인하면 PC가 <code>prep/' + esc(p.key) + '</code> 브랜치에 커밋만 합니다. 지금 작업 폴더와 main은 그대로입니다.</p>' : '') +
-        (p.kind === 'mail_reply' ? '<p class="kh-soft">메일은 자동으로 보내지 않습니다. 복사해서 그룹웨어에서 보내세요.</p>' : '');
+        (p.kind === 'mail_reply' ? '<p class="kh-soft">메일은 자동으로 보내지 않습니다. 복사해서 그룹웨어에서 보내세요.</p>' : '') +
+        (p.kind === 'gw_submit' ? '<p class="kh-soft">승인하면 메일 확장이 근태신청서를 채우고 결재선을 넣은 뒤, 채운 내용이 이 표와 같은지 다시 확인하고 상신합니다. 출장지 주소가 틀리면 남길 말에 맞는 주소를 적고 "다시 준비"를 누르세요.</p>' : '');
     }
     S.prepOpen = { id: id, i: fileIdx };
     sheet(p.label, p.title, html);
@@ -557,15 +560,15 @@ APP_BODY = r"""
     var html = dl([['저장소', esc(d.repo_name || '없음') + (d.repo_new ? ' (새로 만듦)' : '')], ['시작', esc(d.start || '-')], ['Jira', d.epic_key ? esc(d.epic_key) + ' · ' + d.jira_count + '건' : '계획서 승인 때 만듦'],
       ['단계', (d.steps || []).map(function (st) { var mk = STEP_MARK[devStepStatus(d, st)] || STEP_MARK['']; return mk[0] + ' ' + esc(st.label); }).join(' → ')]]);
     if ((d.files || []).length) html += '<p class="kh-label">산출물</p><div class="kh-actions kh-actions--tight">' + d.files.map(function (f) {
-      return MODE === 'pc' ? '<a class="kh-btn kh-btn--sm" href="/hub/dev/' + esc(d.id) + '/' + encodeURIComponent(f.html) + '" target="_blank" rel="noopener">' + esc(f.label) + ' 열기</a>' : '<span class="kh-chip kh-chip--green">' + esc(f.label) + '</span>';
+      return '<a class="kh-btn kh-btn--sm" href="/hub/dev/' + esc(d.id) + '/' + encodeURIComponent(f.html) + '" target="_blank" rel="noopener">' + esc(f.label) + ' 열기</a>';
     }).join('') + (MODE === 'pc' && d.files.some(function (f) { return f.stage === 'slides'; }) ? '<a class="kh-btn kh-btn--sm" href="/hub/dev/' + esc(d.id) + '/' + encodeURIComponent('발표자료.json') + '" target="_blank" rel="noopener">PPT용 JSON</a>' : '') + '</div>' +
-      (MODE === 'cloud' ? '<p class="kh-soft">산출물 HTML은 PC의 킴스 허브에서 엽니다. 내용 미리보기는 준비함에서 볼 수 있습니다.</p>' : '');
+      (MODE === 'cloud' ? '<p class="kh-soft">폰에서도 그림까지 열립니다. 방금 승인한 문서는 PC가 다음 동기화(2분 안)에 올린 뒤 열립니다.</p>' : '');
     if ((d.meetings || []).length) html += '<p class="kh-label">잡은 회의</p><ul class="kh-sheet-list">' + d.meetings.map(function (m) { return '<li><i class="kh-dot kh-dot--' + (m.ok ? 'violet' : 'red') + '"></i><span>' + esc(md(m.date)) + ' ' + esc(m.time || '') + ' ' + esc(m.title) + (m.ok ? '' : '<small>' + esc(m.error || '예약 실패') + '</small>') + '</span></li>'; }).join('') + '</ul>';
     if ((d.code || []).length) html += '<p class="kh-label">코드 변경안</p><ul class="kh-sheet-list">' + d.code.map(function (c) { return '<li><i class="kh-dot kh-dot--' + (c.status === 'approved' ? 'green' : 'amber') + '"></i><span><b>' + esc(c.key) + '</b>' + (c.branch ? ' <code>' + esc(c.branch) + '</code>' : ' ' + esc(c.status)) + '</span></li>'; }).join('') + '</ul>';
     if ((d.changes || []).length) html += '<p class="kh-label">요구사항 변경</p><ul class="kh-sheet-list">' + d.changes.map(function (c) { return '<li><i class="kh-dot kh-dot--' + (c.status === 'approved' ? 'green' : 'amber') + '"></i><span>변경 ' + c.n + ' · ' + esc(c.text) + '</span></li>'; }).join('') + '</ul>';
     html += '<label class="kh-label" for="devChange">요구사항이 바뀌었나요?</label><textarea class="kh-textarea" id="devChange" rows="3" maxlength="4000" placeholder="예: 검사 결과를 CSV로도 저장해야 함, 마감이 1/20으로 당겨짐"></textarea>' +
       '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-dev-change="' + esc(d.id) + '">변경 영향 분석 맡기기</button></div>';
-    if (MODE === 'pc') html += '<p class="kh-label">다시 만들기</p><div class="kh-actions kh-actions--tight">' + [['design', 'SW 설계문서'], ['manual', '사용자 매뉴얼'], ['slides', '발표 HTML']].map(function (x) {
+    html += '<p class="kh-label">다시 만들기</p><div class="kh-actions kh-actions--tight">' + [['design', 'SW 설계문서'], ['manual', '사용자 매뉴얼'], ['slides', '발표 HTML']].map(function (x) {
       return '<button class="kh-btn kh-btn--sm" type="button" data-dev-stage="' + esc(d.id) + '" data-stage="' + x[0] + '">' + x[1] + '</button>';
     }).join('') + '</div>';
     sheet('개발', d.name, html);
@@ -631,7 +634,7 @@ APP_BODY = r"""
     var list = (st.seg === 'leave' ? leaves : st.seg === 'trip' ? trips : items).filter(function (x) { return !st.month || +x.date.slice(5, 7) === st.month; });
     paginate($('lList'), $('lPager'), list, st, function (x) {
       var d1 = parseDay(x.date), d2 = parseDay(x.end), range = mdw(d1) + (d2 && +d2 !== +d1 ? ' ~ ' + mdw(d2) : '');
-      var sub = x.kind === 'trip' ? (x.place ? esc(x.place) + (x.place_by === 'visit' ? ' <span class="kh-soft">(방문 일정에서)</span>' : '') : '<span class="kh-soft">장소 기록 없음' + (MODE === 'pc' ? ' · 눌러서 입력' : '') + '</span>')
+      var sub = x.kind === 'trip' ? (x.place ? esc(x.place) + (x.place_by === 'visit' ? ' <span class="kh-soft">(방문 일정에서)</span>' : '') + (x.route && x.route.cost != null ? ' · 유류비 ' + won(x.route.cost) + '원' : '') : '<span class="kh-soft">장소 기록 없음' + (MODE === 'pc' ? ' · 눌러서 입력' : '') + '</span>')
         : esc(x.label) + (x.days ? ' · ' + fmtNum(x.days) + '일' : '') + (x.source === 'hr' ? ' <span class="kh-soft">(인사 기록)</span>' : '');
       return '<li class="kh-row" data-leave="' + esc(x.id) + '"><span class="kh-row-date"><b>' + d1.getDate() + '</b><span>' + (d1.getMonth() + 1) + '월 ' + DOW[d1.getDay()] + '</span></span>' +
         '<span class="kh-row-main"><span class="kh-row-title">' + esc(range) + '</span><span class="kh-row-sub">' + sub + '</span></span>' +
@@ -659,15 +662,75 @@ APP_BODY = r"""
     var rows = [['종류', esc(x.label)], ['날짜', esc(mdw(parseDay(x.date))) + (x.end && x.end !== x.date ? ' ~ ' + esc(mdw(parseDay(x.end))) : '')],
       ['상태', x.status === 'approved' ? '승인' : x.status === 'pending' ? '결재 대기' : esc(x.status)]];
     if (x.days) rows.push(['일수', fmtNum(x.days) + '일']);
-    if (x.kind === 'trip') rows.push(['장소', esc(x.place || '기록 없음') + (x.place_by === 'visit' ? ' <span class="kh-soft">(그날 방문·회의 일정에서 가져옴)</span>' : '')]);
+    if (x.kind === 'trip') {
+      rows.push(['장소', esc(x.place || '기록 없음') + (x.place_by === 'visit' ? ' <span class="kh-soft">(그날 방문·회의 일정에서 가져옴)</span>' : x.place_by === 'doc' ? ' <span class="kh-soft">(근태신청서에 쓴 출장지)</span>' : '')]);
+      if (x.doc_read) rows.push(['신청서', (x.times ? esc(x.times) + ' · ' : '') + ([x.direct_out ? '직출' : '', x.direct_in ? '직퇴' : ''].filter(Boolean).join(' · ') || '직출·직퇴 없음')]);
+      else rows.push(['신청서', '<span class="kh-soft">아직 못 읽음 — 그룹웨어에서 이 근태신청서를 한 번 열면 출장지·직출·직퇴를 가져옵니다</span>']);
+    }
     rows.push(['출처', x.source === 'hr' ? '인사 연차 기록' : '그룹웨어 근태 문서 ' + esc(x.id)]);
     var html = dl(rows);
-    if (x.kind === 'trip' && MODE === 'pc') html += '<label class="kh-label" for="tripPlace">출장 장소</label><input class="kh-input" id="tripPlace" maxlength="80" value="' + esc(x.place_by === 'me' ? x.place : '') + '" placeholder="예: 부산 그린코어 본사">' +
-      '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-trip-save="' + esc(x.id) + '">장소 저장</button></div>';
-    else if (x.kind === 'trip') html += '<p class="kh-soft">출장 장소는 PC의 킴스 허브에서 적을 수 있습니다.</p>';
+    if (x.kind === 'trip') html += tripRouteHtml(x);
     sheet('근태', x.label + ' ' + md(x.date), html);
   }
-
+  function won(n) { return Math.round(+n || 0).toLocaleString('ko-KR'); }
+  function tripRouteHtml(x) {
+    var rt = x.route, dfl = leaveData().trip_defaults || {}, html = '<h4 class="kh-sum-h">출장 경로 · 유류비</h4>';
+    if (rt) {
+      if (MODE === 'pc') html += '<a href="/hub/trip/' + encodeURIComponent(x.id) + '.png?v=' + encodeURIComponent(rt.made_at || '') + '" target="_blank" rel="noopener" aria-label="경로 캡처 크게 보기">' +
+        '<img class="kh-trip-img" src="/hub/trip/' + encodeURIComponent(x.id) + '.png?v=' + encodeURIComponent(rt.made_at || '') + '" alt="' + esc(rt.stops) + ' 경로 지도"></a>';
+      var legRows = (rt.legs || []).map(function (g, i) {
+        return ['구간 ' + (i + 1), esc(g.from) + ' → ' + esc(g.to) + ' <b>' + g.km + ' km</b>' + (g.minutes ? ' <span class="kh-soft">· 약 ' + g.minutes + '분</span>' : '') +
+          ((g.roads || []).length ? '<br><span class="kh-soft">' + esc(g.roads.join(' › ')) + ((g.ics || []).length ? ' (' + esc(g.ics.join(', ')) + ')' : '') + '</span>' : '')];
+      });
+      var flags = [rt.direct_out ? '직출' : '', rt.direct_in ? '직퇴' : ''].filter(Boolean).join(' · ');
+      html += dl([['들른 곳', esc(rt.stops) + (flags ? ' <span class="kh-chip kh-chip--amber">' + flags + '</span>' : '')]].concat(legRows).concat([
+        ['총 거리', rt.km_total + ' km' + (rt.minutes ? ' <span class="kh-soft">· 차로 약 ' + rt.minutes + '분</span>' : '')],
+        ['계산', rt.km_total + ' km ÷ ' + rt.km_per_l + ' km/L = ' + rt.liters + ' L' + (rt.price_per_l ? ' × ' + won(rt.price_per_l) + '원' +
+          (rt.price_source ? ' <span class="kh-soft">(' + esc(rt.price_source) + ')</span>' : '') : '')],
+        ['유류비', rt.cost != null ? '<b>' + won(rt.cost) + '원</b>' : '<span class="kh-soft">유가를 찾지 못했습니다. 유가 칸에 넣고 다시 계산해 주세요</span>']])) +
+        (MODE === 'pc' ? '<p class="kh-soft kh-sum-sub">캡처 파일: reports/trips/' + esc(rt.png_name) + '</p>' : '');
+    }
+    if (MODE !== 'pc') return html + '<p class="kh-soft">' + (rt ? '캡처 그림은 PC에 있습니다. ' : '') + '출장지 주소 확인과 경로 캡처는 PC의 킴스 허브에서 합니다.</p>';
+    var dest = x.place_by === 'me' || x.place_by === 'doc' ? x.place : ((/\(([^)]+)\)/.exec(x.place || '') || [])[1] || x.place || '');
+    var kpl = rt ? rt.km_per_l : (dfl.km_per_l || 7), price = rt && rt.price_source === '직접 입력' ? rt.price_per_l : '', fuelSel = (rt && rt.fuel) || dfl.fuel || 'gasoline';
+    var dOut = rt ? rt.direct_out : !!x.direct_out, dIn = rt ? rt.direct_in : !!x.direct_in;
+    return html + '<label class="kh-label" for="tripPlace">출장지 <span class="kh-soft">(여러 곳이면 들르는 순서대로 → 로 이어서)</span></label><input class="kh-input" id="tripPlace" maxlength="200" value="' + esc(rt ? rt.to_query : dest) + '" placeholder="예: 그린코어 화성공장 → 현대모비스 의왕연구소">' +
+      '<label class="kh-check"><input type="checkbox" id="tripOut"' + (dOut ? ' checked' : '') + '> 직출 — 집에서 출장지로 바로 출발</label>' +
+      '<label class="kh-check"><input type="checkbox" id="tripIn"' + (dIn ? ' checked' : '') + '> 직퇴 — 출장지에서 집으로 바로 퇴근</label>' +
+      '<div class="kh-trip-grid"><div><label class="kh-label" for="tripOffice">회사 주소</label><input class="kh-input" id="tripOffice" maxlength="120" value="' + esc((rt && rt.office) || dfl.origin || '') + '" placeholder="회사 도로명 주소"></div>' +
+      '<div><label class="kh-label" for="tripHome">집 주소 <span class="kh-soft">(직출·직퇴)</span></label><input class="kh-input" id="tripHome" maxlength="120" value="' + esc((rt && rt.home) || dfl.home || '') + '" placeholder="집 도로명 주소"></div></div>' +
+      '<div class="kh-trip-grid"><div><label class="kh-label" for="tripKpl">연비 (km/L)</label><input class="kh-input" id="tripKpl" type="number" inputmode="decimal" min="1" max="50" step="0.1" value="' + esc(kpl) + '"></div>' +
+      '<div><label class="kh-label" for="tripFuel">유종</label><select class="kh-input" id="tripFuel">' + [['gasoline', '휘발유'], ['diesel', '경유'], ['lpg', 'LPG']].map(function (f) {
+        return '<option value="' + f[0] + '"' + (f[0] === fuelSel ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select></div>' +
+      '<div><label class="kh-label" for="tripPrice">유가 (원/L) <span class="kh-soft">비우면 자동</span></label><input class="kh-input" id="tripPrice" type="number" inputmode="numeric" min="0" max="10000" step="1" value="' + esc(price || '') + '" placeholder="오피넷 그날 전국 평균"></div></div>' +
+      '<label class="kh-check"><input type="checkbox" id="tripKeep"> 이 연비를 다음부터 기본값으로 (지금 기본 ' + esc(dfl.km_per_l || 7) + ' km/L)</label>' +
+      '<div id="tripConfirm"></div>' +
+      '<div class="kh-actions" id="tripActs"><button class="kh-btn kh-btn--primary" type="button" data-trip-lookup="' + esc(x.id) + '">주소 확인</button>' +
+      (rt ? '<button class="kh-btn" type="button" data-trip-route="' + esc(x.id) + '" data-date="' + esc(x.date) + '">주소 그대로 다시 계산</button>' : '') +
+      '<button class="kh-btn" type="button" data-trip-save="' + esc(x.id) + '">장소만 저장</button></div>' +
+      '<p class="kh-soft kh-sum-sub">"주소 확인"을 누르면 곳마다 찾은 주소를 보여 드립니다. 맞는 주소를 고른 뒤에 경로를 찾아 캡처합니다.</p>';
+  }
+  function tripForm() {
+    return { to: $('tripPlace').value, office: $('tripOffice').value, home: $('tripHome').value, direct_out: $('tripOut').checked, direct_in: $('tripIn').checked,
+      km_per_l: $('tripKpl').value, price_per_l: $('tripPrice').value, fuel: $('tripFuel').value, keep_default: $('tripKeep').checked };
+  }
+  var ROLE = { start: '출발', stop: '출장지', end: '도착' };
+  function tripConfirmHtml(id, date, pts) {
+    S.tripPts = pts;
+    var miss = pts.filter(function (p) { return !(p.candidates || []).length; });
+    var html = '<div class="kh-trip-confirm" role="group" aria-label="주소 확인"><p class="kh-sum-lead">이 주소가 맞나요?</p>' + pts.map(function (p, i) {
+      var c = p.candidates || [];
+      return '<fieldset class="kh-trip-pt"><legend>' + ROLE[p.role] + ' · ' + esc(p.name) + (p.name !== p.query ? ' <span class="kh-soft">(' + esc(p.query) + ')</span>' : '') +
+        (p.matched && p.matched !== p.query ? ' <span class="kh-soft">— "' + esc(p.matched) + '"(으)로 찾음</span>' : '') + '</legend>' +
+        (c.length ? c.map(function (cand, j) {
+          return '<label class="kh-check kh-check--addr"><input type="radio" name="tripPt' + i + '" value="' + j + '"' + (j ? '' : ' checked') + '> ' + esc(cand.label || (cand.lat + ', ' + cand.lon)) + '</label>';
+        }).join('') : '<p class="kh-soft">' + (p.query ? '찾지 못했습니다. 위 칸에 도로명 주소로 고쳐 적고 다시 "주소 확인"을 눌러 주세요.' : esc(p.name) + ' 주소가 비어 있습니다. 위 ' + esc(p.name) + ' 주소 칸에 적어 주세요.') + '</p>') + '</fieldset>';
+    }).join('') + '</div>';
+    html += '<div class="kh-actions">' + (miss.length ? '' : '<button class="kh-btn kh-btn--primary" type="button" data-trip-route="' + esc(id) + '" data-date="' + esc(date) + '" data-confirmed="1">맞아요, 경로 찾아 캡처 저장</button>') +
+      '<button class="kh-btn" type="button" data-trip-lookup-cancel>고치기</button></div>' +
+      '<p class="kh-soft kh-sum-sub">후보에 맞는 주소가 없으면 "고치기"를 눌러 출장지·주소 칸을 도로명 주소로 고쳐 주세요.</p>';
+    return html;
+  }
   /* ---------- 프로젝트 ---------- */
   function renderProjects() {
     var dash = D().dashboard || {}, projs = dash.projects || [], lv = dash.leave || {};
@@ -860,7 +923,193 @@ APP_BODY = r"""
     return '<header class="kh-reader-head"><h3>' + esc(m.subject) + '</h3><p>' + esc(m.from) + (m.email ? ' &lt;' + esc(m.email) + '&gt;' : '') + '</p>' +
       '<p class="kh-soft">' + esc((m.date || '').replace('T', ' ').slice(0, 16)) + (m.box ? ' · ' + esc(m.box) : '') + (m.attach ? ' · 첨부 있음' : '') + '</p></header>' +
       '<p class="kh-pre">' + esc(m.preview || '미리보기가 없습니다') + '</p>' +
-      '<p class="kh-soft kh-reader-note">미리보기는 앞 300자입니다. 전체 내용과 답장은 그룹웨어 메일에서 보세요.</p>';
+      '<p class="kh-soft kh-reader-note">미리보기는 앞 300자입니다. 전체 내용과 답장은 그룹웨어 메일에서 보세요.</p>' + mailFilesHtml(m) + mailActsHtml(m);
+  }
+  function mailFilesHtml(m) {
+    var files = m.files || [];
+    if (!files.length) return m.attach ? '<p class="kh-soft kh-sum-sub">첨부는 그룹웨어에서 이 메일을 열면 PC 문서\\메일첨부 폴더에 저장됩니다.</p>' : '';
+    var kb = function (n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; };
+    return '<div class="kh-mfiles"><h4 class="kh-sum-h">첨부 ' + files.length + '개 (PC에 저장됨)</h4><ul>' + files.map(function (f) {
+      return '<li><span>' + esc(f.name) + ' <span class="kh-soft">' + kb(f.size || 0) + (f.text ? ' · 내용 검색됨' : '') + '</span></span>' +
+        (MODE === 'pc' ? '<button class="kh-btn" type="button" data-attopen="' + esc(f.id) + '">열기</button>' : '') + '</li>';
+    }).join('') + '</ul>' + (MODE === 'pc' ? '' : '<p class="kh-soft">폰으로 받으려면 텔레그램에 "' + esc(String(files[0].name).replace(/\.[^.]+$/, '').slice(0, 20)) + ' 파일 찾아줘" → "1번 보내줘"</p>') + '</div>';
+  }
+
+  /* ---------- 메일 → 다음 할 일 (일정 등록 · 회신 초안 · 새 개발, 단계마다 묻기) ---------- */
+  var MSTYLES = ['알아서', '확인·수락', '일정 조율', '자료 요청'];
+  var MDONE = { reply: '회신 초안을 Claude에게 맡겼습니다.', reply_docs: '회신 + 자료 초안을 Claude에게 맡겼습니다.', dev: '새 개발로 만들었습니다.', event: '일정을 넣었습니다.', skip: '괜찮다고 하셨습니다.' };
+  function mailById(id) { return (D().mails || []).filter(function (x) { return x.id === id; })[0]; }
+  function mailActsHtml(m) {
+    if (!m || m.box === 'SENT') return '';
+    var id = esc(m.id), ask = (m.reply || []).length && !m.answer;
+    var btn = function (act, label, extra, primary) { return '<button class="kh-btn' + (primary ? ' kh-btn--primary' : '') + '" type="button" data-mact="' + act + '" data-mid="' + id + '"' + (extra || '') + '>' + label + '</button>'; };
+    return '<div class="kh-mact">' +
+      (ask ? '<div class="kh-mact-ask"><p><b>회신이 필요해 보입니다</b> <span class="kh-soft">(' + esc(m.reply.join(' · ')) + ')</span><br>회신 초안을 만들까요?</p><div class="kh-actions">' +
+        btn('reply', '✉️ 회신 초안', ' data-docs="0"', true) + btn('reply', '📎 회신 + 자료 초안', ' data-docs="1"') + btn('skip', '괜찮아요') + '</div></div>' : '') +
+      (MDONE[m.answer] ? '<p class="kh-soft kh-sum-sub">' + MDONE[m.answer] + '</p>' : '') +
+      '<h4 class="kh-sum-h">이 메일로 무엇을 할까요?</h4><div class="kh-actions">' +
+      btn('event', '📅 일정 등록') + btn('reply', '✉️ 회신 초안', ' data-docs="0"') + btn('dev', '🧩 새 개발') + '</div></div>';
+  }
+  function mailDevName(s) {
+    return String(s || '').replace(/^\s*((re|fw|fwd|회신|답장|전달)\s*[:：]\s*|\[[^\]]{1,24}\]\s*)+/gi, '').replace(/[\\/:*?"<>|]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40) || '메일 개발';
+  }
+  function mailHead(m) { return '<p class="kh-mact-head"><b>' + esc(m.from || m.email) + '</b> · ' + esc(m.subject) + '</p>'; }
+  function mailNoBody(m) { return m.has_body ? '' : '<p class="kh-soft kh-sum-sub">이 메일 본문이 아직 PC에 없어 앞 300자만 씁니다. 그룹웨어에서 메일을 한 번 열면 전체 본문이 저장됩니다.</p>'; }
+  function mailStep(act, m, docs) {
+    var id = esc(m.id), back = '<button class="kh-btn" type="button" data-mback>뒤로</button>';
+    if (act === 'reply') {
+      sheet('회신 초안', '어떤 회신인가요?', mailHead(m) + '<div class="kh-sum-opts">' + MSTYLES.map(function (s, i) {
+          return '<label class="kh-check"><input type="radio" name="mStyle" value="' + i + '"' + (i ? '' : ' checked') + '> ' + s + '</label>'; }).join('') + '</div>' +
+        '<label class="kh-check"><input type="checkbox" id="mDocs"' + (docs ? ' checked' : '') + '> 회신에 필요할 것 같은 자료 초안도 만들기</label>' +
+        '<label class="kh-label" for="mNote">한 줄 지시 <span class="kh-soft">(선택)</span></label><textarea class="kh-input" id="mNote" rows="2" maxlength="300" placeholder="예: 다음 주 화요일로 미루자고"></textarea>' +
+        mailNoBody(m) + '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-mgo="reply" data-mid="' + id + '">Claude에게 맡기기</button>' + back + '</div>' +
+        '<p class="kh-soft kh-sum-sub">Claude가 다음 차례(평일 08:40·12:40·17:40)에 PC에 저장된 본문으로 써서 승인 대기에 둡니다. 메일은 보내지 않습니다.</p>');
+      return;
+    }
+    if (act === 'dev') {
+      sheet('새 개발', '이 메일로 새 개발을 만들까요?', mailHead(m) + '<label class="kh-label" for="mDevName">개발 이름</label><input class="kh-input" id="mDevName" maxlength="60" value="' + esc(mailDevName(m.subject)) + '">' +
+        '<p class="kh-soft kh-sum-sub">메일 본문이 요구사항 원문이 되고, Claude가 요구사항 분석서부터 준비해 승인 대기로 알려 드립니다.</p>' + mailNoBody(m) +
+        '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-mgo="dev" data-mid="' + id + '">만들기</button>' + back + '</div>');
+      return;
+    }
+    var fill = function (g) {
+      g = g || {};
+      sheet('일정 등록', g.date ? '이 일정으로 넣을까요?' : '일정을 넣어 주세요', mailHead(m) +
+        '<p class="kh-soft kh-sum-sub">' + (g.date ? '메일에서 찾은 날짜' + (g.time ? '·시간' : '') + '입니다. 맞는지 보고 고쳐 주세요.' : '메일에서 날짜를 찾지 못했습니다.') + '</p>' +
+        '<div class="kh-trip-grid"><div><label class="kh-label" for="mDate">날짜</label><input class="kh-input" id="mDate" type="date" value="' + esc(g.date || '') + '"></div>' +
+        '<div><label class="kh-label" for="mTime">시간</label><input class="kh-input" id="mTime" type="time" value="' + esc(g.time || '') + '"></div></div>' +
+        '<label class="kh-label" for="mTitle">제목</label><input class="kh-input" id="mTitle" maxlength="50" value="' + esc(g.title || mailDevName(m.subject)) + '">' +
+        '<div class="kh-trip-grid"><div><label class="kh-label" for="mPlace">장소 <span class="kh-soft">(있으면 출발 알림)</span></label><input class="kh-input" id="mPlace" maxlength="60" value="' + esc(g.place || '') + '"></div>' +
+        '<div><label class="kh-label" for="mMin">길이</label><select class="kh-input" id="mMin">' + [30, 60, 90, 120, 180].map(function (n) {
+          return '<option value="' + n + '"' + (n === (g.minutes || 60) ? ' selected' : '') + '>' + n + '분</option>'; }).join('') + '</select></div></div>' +
+        '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-mgo="event" data-mid="' + id + '">넣기</button>' + back + '</div>' +
+        '<p class="kh-soft kh-sum-sub">방문·회의 일정으로 넣고 시작 전에 폰으로 알려 드립니다. 장소가 있으면 주소를 확인해 출발 알림도 겁니다.</p>');
+    };
+    if (MODE === 'pc') api('/api/mail/guess', { id: m.id }).then(function (res) { fill((res && res.guess) || m.guess); }).catch(function () { fill(m.guess); });
+    else fill(m.guess);
+  }
+  function mailGo(act, m, el) {
+    var body = { id: m.id, action: act };
+    if (act === 'reply') {
+      var pick = document.querySelector('input[name="mStyle"]:checked');
+      body.style = pick ? +pick.value : 0; body.docs = $('mDocs').checked; body.note = $('mNote').value;
+    } else if (act === 'dev') {
+      body.name = $('mDevName').value.trim();
+      if (!body.name) { toast('개발 이름을 적어 주세요'); return; }
+    } else if (act === 'event') {
+      body.date = $('mDate').value; body.time = $('mTime').value; body.title = $('mTitle').value; body.place = $('mPlace').value; body.minutes = +$('mMin').value;
+      if (!body.date || !body.time) { toast('날짜와 시간을 넣어 주세요'); return; }
+    }
+    if (el) el.disabled = true;
+    api(MODE === 'pc' ? '/api/mail/action' : '/api/app/mail-action', body).then(function (res) {
+      if (el) el.disabled = false;
+      if (!res || !res.ok) { toast((res && res.error) || '하지 못했습니다'); return; }
+      m.answer = act === 'reply' ? (body.docs ? 'reply_docs' : 'reply') : act;
+      toast(res.message || '했습니다'); closeSheet(); render();
+    }).catch(function () { if (el) el.disabled = false; toast('보내지 못했습니다'); });
+  }
+
+  /* ---------- 메일 요약 (이 화면에서 바로, Gemini 안 씀) ---------- */
+  var MSUM_AUTO_FROM = /(no-?reply|donotreply|mailer|발신전용|newsletter|webmaster|알림)/i;
+  var MSUM_AUTO_SUBJ = /(^\s*[\[(]\s*광고\s*[\])]|스팸\s*관리|뉴스레터|웹진|webzine|수신\s*거부|근태\s*알림|발신\s*전용)/i;
+  var MSUM_NOTICE = /(공\s*지|웨비나|webinar|설문|세미나|콘테스트|공모|응모|모집|이벤트|시스템\s*점검)/i;
+  var MSUM_TAGS = [
+    ['긴급', 'red', /(긴급|급히|시급|ASAP|필독|오늘\s*중)/i],
+    ['요청', 'amber', /(요청|부탁|요망|바랍니다|주시기|해\s*주세요|해\s*주십시오|협조|제출)/],
+    ['회신', 'amber', /(회신|답변|답장|의견\s*(을\s*)?(주|부탁|요청))/],
+    ['검토', 'beam', /(검토|리뷰|확인\s*(부탁|요청|바랍|해\s*주))/],
+    ['결재', 'violet', /(결재|품의|기안|승인\s*요청)/],
+    ['회의', 'beam', /(회의|미팅|meeting|참석|일정\s*(안내|공유|조율|변경))/i]
+  ];
+  var MSUM_DUE = /(\d{1,2}\s*[\/.]\s*\d{1,2}|\d{1,2}\s*월\s*\d{1,2}\s*일)\s*(\([월화수목금토일]\))?\s*(까지|마감|중|전)|(오늘|금일|내일|명일|이번\s*주|금주|차주|다음\s*주)\s*(중|까지|내)|(마감|기한|due)\s*[:：]?\s*(\d{1,2}\s*[\/.]\s*\d{1,2}|\d{1,2}\s*월\s*\d{1,2}\s*일)/i;
+  function mailDay(m) { return String(m.date || '').slice(0, 10); }
+  function msumAuto(m) { return MSUM_AUTO_FROM.test((m.email || '') + ' ' + (m.from || '')) || MSUM_AUTO_SUBJ.test(m.subject || ''); }
+  function msumTopic(s) { return String(s || '').replace(/^\s*((re|fw|fwd|회신|답장|전달)\s*[:：]\s*|\[[^\]]{1,24}\]\s*)+/ig, '').replace(/\s+/g, ' ').trim(); }
+  function msumScopes() {
+    var t = today(), ti = iso(t), yi = iso(addDays(t, -1)), wi = iso(addDays(t, -6));
+    var inbox = D().mails.filter(function (m) { return m.box !== 'SENT'; });
+    var segName = { all: '전체', unread: '안 읽음', attach: '첨부' }[S.mail.seg] || '전체', q = S.mail.q.trim();
+    return [
+      { key: 'today', name: '오늘 받은 메일', sub: md(t), ask: md(t) + '에 받은', list: inbox.filter(function (m) { return mailDay(m) === ti; }) },
+      { key: 'unread', name: '안 읽은 메일', sub: '받은 메일 중', ask: '안 읽은', list: inbox.filter(function (m) { return !m.seen; }) },
+      { key: 'yesterday', name: '어제 받은 메일', sub: md(addDays(t, -1)), ask: md(addDays(t, -1)) + '에 받은', list: inbox.filter(function (m) { return mailDay(m) === yi; }) },
+      { key: 'week', name: '최근 7일', sub: md(addDays(t, -6)) + '~' + md(t), ask: md(addDays(t, -6)) + '~' + md(t) + '에 받은', list: inbox.filter(function (m) { var d = mailDay(m); return d >= wi && d <= ti; }) },
+      { key: 'attach', name: '첨부 있는 메일', sub: '받은 메일 중', ask: '첨부 있는 받은', list: inbox.filter(function (m) { return m.attach; }) },
+      { key: 'view', name: '지금 목록 그대로', sub: segName + (q ? ' · "' + q + '"' : ''), ask: '메일 목록(' + segName + (q ? ', 검색 "' + q + '"' : '') + ')의', list: mailItems() }
+    ];
+  }
+  function mailSumPick() {
+    S.msum = null;
+    var html = '<p class="kh-soft">제목과 앞 300자로 바로 정리합니다. Gemini는 쓰지 않습니다.</p><div class="kh-sum-opts">' + msumScopes().map(function (sc) {
+      return '<button type="button" class="kh-sum-opt" data-msum="' + sc.key + '"' + (sc.list.length ? '' : ' disabled') + '><span class="kh-sum-opt-name">' + esc(sc.name) +
+        '<span class="kh-sum-opt-sub">' + esc(sc.sub) + '</span></span><span class="kh-sum-opt-n">' + sc.list.length + '통</span></button>';
+    }).join('') + '</div>';
+    sheet('메일', '무엇을 요약할까요?', html);
+  }
+  function msumDigest(list) {
+    var people = [], auto = [], notice = [];
+    list.forEach(function (m) { (msumAuto(m) ? auto : MSUM_NOTICE.test(m.subject || '') ? notice : people).push(m); });
+    var tagged = function (m) {
+      var reply = /^\s*(re|회신|답장)\s*[:：]/i.test(m.subject || ''), text = (reply ? '' : (m.subject || '') + ' ') + (m.preview || ''), due = text.match(MSUM_DUE);
+      var tags = MSUM_TAGS.filter(function (t) { return t[2].test(text); });
+      return { m: m, tags: tags, due: due ? due[0].replace(/\s+/g, ' ').trim() : '', score: tags.length * 2 + (due ? 3 : 0) + (m.seen ? 0 : 2) + (m.attach ? 1 : 0) };
+    };
+    var items = people.map(tagged);
+    var byDate = function (a, b) { return a.m.date < b.m.date ? 1 : a.m.date > b.m.date ? -1 : 0; };
+    var first = items.filter(function (x) { return x.tags.length || x.due; }).sort(function (a, b) { return b.score - a.score || byDate(a, b); });
+    var rest = items.filter(function (x) { return first.indexOf(x) < 0; }).sort(byDate);
+    var topics = {}, order = [];
+    people.forEach(function (m) {
+      var k = msumTopic(m.subject).toLowerCase(); if (!k) return;
+      if (!topics[k]) { topics[k] = { title: msumTopic(m.subject), mails: [] }; order.push(k); }
+      topics[k].mails.push(m);
+    });
+    var threads = order.map(function (k) { return topics[k]; }).filter(function (t) { return t.mails.length > 1; }).sort(function (a, b) { return b.mails.length - a.mails.length; });
+    var count = {};
+    people.forEach(function (m) { var n = m.from || m.email || '?'; count[n] = (count[n] || 0) + 1; });
+    var senders = Object.keys(count).map(function (n) { return [n, count[n]]; }).sort(function (a, b) { return b[1] - a[1]; });
+    return { people: people, auto: auto, notice: notice.map(tagged).sort(byDate), first: first, rest: rest, threads: threads, senders: senders,
+      unread: list.filter(function (m) { return !m.seen; }).length, attach: list.filter(function (m) { return m.attach; }).length };
+  }
+  function msumItem(x) {
+    var m = x.m, chips = x.tags.map(function (t) { return '<span class="kh-chip kh-chip--' + t[1] + '">' + t[0] + '</span>'; });
+    if (x.due) chips.push('<span class="kh-chip kh-chip--red">' + esc(x.due) + '</span>');
+    if (m.attach) chips.push('<span class="kh-chip">첨부</span>');
+    return '<li><button type="button" class="kh-sum-item" data-msum-mail="' + esc(m.id) + '"><span class="kh-sum-item-top"><b>' + esc(m.from || m.email) + '</b><span>' + esc(whenLabel(m.date)) + '</span>' +
+      (m.seen ? '' : '<span class="kh-sum-new">안 읽음</span>') + '</span><span class="kh-sum-item-title">' + esc(m.subject) + '</span>' +
+      (chips.length ? '<span class="kh-sum-tags">' + chips.join('') + '</span>' : '') + '</button></li>';
+  }
+  function mailSumShow(key) {
+    var sc = msumScopes().filter(function (s) { return s.key === key; })[0]; if (!sc) return;
+    var g = msumDigest(sc.list), n = sc.list.length;
+    S.msum = key;
+    var html = '<p class="kh-sum-lead">' + esc(sc.name) + ' ' + n + '통 — 사람이 보낸 메일 ' + g.people.length + '통' + (g.notice.length ? ', 공지·안내 ' + g.notice.length + '통' : '') + ', 알림·광고 ' + g.auto.length + '통</p>' +
+      '<p class="kh-soft kh-sum-sub">안 읽음 ' + g.unread + ' · 첨부 ' + g.attach + ' · ' + (g.first.length ? '처리가 필요해 보이는 메일 ' + g.first.length + '통' : '따로 처리할 것은 안 보입니다') + '</p>';
+    if (g.first.length) html += '<h4 class="kh-sum-h">먼저 볼 메일</h4><ul class="kh-sum-list">' + g.first.slice(0, 8).map(msumItem).join('') + '</ul>';
+    if (g.notice.length) html += '<h4 class="kh-sum-h">공지·안내 ' + g.notice.length + '통</h4><ul class="kh-sum-list">' + g.notice.slice(0, 5).map(msumItem).join('') + '</ul>' +
+      (g.notice.length > 5 ? '<p class="kh-soft kh-sum-sub">외 ' + (g.notice.length - 5) + '통</p>' : '');
+    if (g.threads.length) html += '<h4 class="kh-sum-h">같은 주제로 여러 통</h4><ul class="kh-sum-text">' + g.threads.slice(0, 5).map(function (t) {
+      var who = t.mails.map(function (m) { return m.from || m.email; }).filter(function (v, i, a) { return a.indexOf(v) === i; }).slice(0, 3).join(', ');
+      return '<li>' + esc(t.title) + ' <span class="kh-soft">— ' + t.mails.length + '통, ' + esc(who) + '</span></li>';
+    }).join('') + '</ul>';
+    if (g.rest.length) html += '<h4 class="kh-sum-h">그 밖의 메일 ' + g.rest.length + '통</h4><ul class="kh-sum-list">' + g.rest.slice(0, 8).map(msumItem).join('') + '</ul>' +
+      (g.rest.length > 8 ? '<p class="kh-soft kh-sum-sub">외 ' + (g.rest.length - 8) + '통은 메일 목록에서 보세요.</p>' : '');
+    if (g.senders.length > 1) html += '<h4 class="kh-sum-h">보낸 사람</h4><p class="kh-sum-sub">' + g.senders.slice(0, 6).map(function (s) { return esc(s[0]) + ' ' + s[1] + '통'; }).join(' · ') + '</p>';
+    if (g.auto.length) html += '<h4 class="kh-sum-h">알림·광고 ' + g.auto.length + '통</h4><p class="kh-soft kh-sum-sub">' + g.auto.slice(0, 5).map(function (m) { return esc(msumTopic(m.subject) || m.subject); }).join(' · ') + (g.auto.length > 5 ? ' 외' : '') + '</p>';
+    html += '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" data-msum-claude="' + key + '">Claude에게 본문까지 정리 맡기기</button>' +
+      '<button class="kh-btn" type="button" data-msum-pick>다른 범위</button></div>' +
+      '<p class="kh-soft kh-sum-sub" id="msumNote">요약은 제목과 앞 300자로 이 화면에서 만들었습니다. Claude는 저장된 본문까지 읽고 다음 차례(평일 08:40·12:40·17:40)에 정리해 둡니다.</p>';
+    sheet('메일 요약', sc.name + (sc.sub && sc.key !== 'view' ? ' (' + sc.sub + ')' : ''), html);
+  }
+  function mailSumClaude(key, btn) {
+    var sc = msumScopes().filter(function (s) { return s.key === key; })[0]; if (!sc) return;
+    var text = '클로드에게: 메일 요약 — ' + sc.ask + ' 메일 ' + sc.list.length + '통(' + iso(today()) + ' 기준). 메일 기록과 저장된 본문까지 읽고 한 줄 요약, 먼저 처리할 것(누가·무엇·언제까지), 주제별 정리, 내 할 일, 참고만 할 것으로. 알림·광고는 한 줄로.';
+    btn.disabled = true;
+    var p = MODE === 'pc' ? api('/api/chat', { message: text, history: [] }) : api('/api/app/chat', { message: text });
+    p.then(function (res) {
+      var note = $('msumNote'), msg = res && res.text ? res.text : (res && res.error) || '맡기지 못했습니다';
+      if (note) note.textContent = msg; toast(MODE === 'pc' ? 'Claude에게 맡겼습니다' : 'PC로 보냈습니다');
+    }).catch(function () { btn.disabled = false; toast('보내지 못했습니다'); });
   }
 
   /* ---------- 내 파일 ---------- */
@@ -1027,6 +1276,33 @@ APP_BODY = r"""
     if ((el = t.closest('[data-gopen]'))) { var id = el.getAttribute('data-gopen'); S.gantt.open[id] = !S.gantt.open[id]; render(); return; }
     if ((el = t.closest('[data-task]'))) { taskSheet(el.getAttribute('data-task')); return; }
     if ((el = t.closest('[data-day]'))) { daySheet(el.getAttribute('data-day')); return; }
+    if ((el = t.closest('[data-mact]'))) {
+      var mam = mailById(el.getAttribute('data-mid')), mact = el.getAttribute('data-mact');
+      if (!mam) { toast('메일을 찾지 못했습니다'); return; }
+      if (mact === 'skip') { mailGo('skip', mam, el); return; }
+      mailStep(mact, mam, el.getAttribute('data-docs') === '1'); return;
+    }
+    if ((el = t.closest('[data-attopen]'))) {
+      el.disabled = true;
+      api('/api/mail/attach-open', { id: el.getAttribute('data-attopen') }).then(function (res) { el.disabled = false; toast((res && (res.message || res.error)) || '열지 못했습니다'); });
+      return;
+    }
+    if ((el = t.closest('[data-mgo]'))) { var mgm = mailById(el.getAttribute('data-mid')); if (mgm) mailGo(el.getAttribute('data-mgo'), mgm, el); return; }
+    if ((el = t.closest('[data-mback]'))) { closeSheet(); return; }
+    if ((el = t.closest('[data-mail-sum],[data-msum-pick]'))) { mailSumPick(); return; }
+    if ((el = t.closest('[data-msum]'))) { mailSumShow(el.getAttribute('data-msum')); return; }
+    if ((el = t.closest('[data-msum-claude]'))) { mailSumClaude(el.getAttribute('data-msum-claude'), el); return; }
+    if ((el = t.closest('[data-msum-back]'))) { mailSumShow(S.msum); return; }
+    if ((el = t.closest('[data-msum-mail]'))) {
+      var mid = el.getAttribute('data-msum-mail'), mm = D().mails.filter(function (x) { return x.id === mid; })[0], back = S.msum;
+      closeSheet();
+      S.mail.sel = mid; S.mail.seg = 'all'; S.mail.q = ''; if ($('mSearch')) $('mSearch').value = '';
+      if (location.hash !== '#mail') location.hash = '#mail';
+      var at = mailItems().map(function (x) { return x.id; }).indexOf(mid); if (at >= 0) S.mail.page = Math.floor(at / perPage($('mList')));
+      if (getComputedStyle($('mReader')).display === 'none' && mm) sheet(mm.from, mm.subject, mailHtml(mm).replace(/<h3>[\s\S]*?<\/h3>/, '') +
+        (back ? '<div class="kh-actions"><button class="kh-btn" type="button" data-msum-back>요약으로 돌아가기</button></div>' : ''));
+      render(); return;
+    }
     if ((el = t.closest('[data-mail]'))) {
       S.mail.sel = el.getAttribute('data-mail');
       var m = D().mails.filter(function (x) { return x.id === S.mail.sel; })[0];
@@ -1050,7 +1326,8 @@ APP_BODY = r"""
       return;
     }
     if ((el = t.closest('[data-dev-stage]'))) {
-      api('/api/dev/' + el.getAttribute('data-dev-stage') + '/stage', { stage: el.getAttribute('data-stage') }).then(function (res) { toast(res.ok ? '다시 만들도록 맡겼습니다' : (res.error || '맡기지 못했습니다')); if (res.ok) { closeSheet(); load(); } });
+      var dsid = el.getAttribute('data-dev-stage'), dstage = el.getAttribute('data-stage');
+      api(MODE === 'pc' ? '/api/dev/' + dsid + '/stage' : '/api/app/dev-stage', { id: dsid, stage: dstage }).then(function (res) { toast(res.ok ? '다시 만들도록 맡겼습니다' : (res.error || '맡기지 못했습니다')); if (res.ok) { closeSheet(); load(); } });
       return;
     }
     if ((el = t.closest('[data-dev]'))) { devSheet(el.getAttribute('data-dev')); return; }
@@ -1059,6 +1336,35 @@ APP_BODY = r"""
     if ((el = t.closest('[data-l-year]'))) {
       var y = (S.leave.year || leaveData().year || today().getFullYear()) + +el.getAttribute('data-l-year');
       api('/api/app/leave?year=' + y).then(function (res) { if (res.leave && res.leave.year) { S.leave.year = y; S.leave.data = res.leave; S.leave.page = 0; S.leave.month = 0; render(); } else toast(y + '년 기록이 없습니다'); });
+      return;
+    }
+    if ((el = t.closest('[data-trip-lookup]'))) {
+      var lid = el.getAttribute('data-trip-lookup'), lx = (leaveData().items || []).filter(function (r) { return r.id === lid; })[0];
+      el.disabled = true; el.textContent = '주소 찾는 중…';
+      api('/api/trips/lookup', tripForm()).then(function (res) {
+        el.disabled = false; el.textContent = '주소 확인';
+        if (!res.ok) { toast(res.error || '주소를 찾지 못했습니다'); return; }
+        $('tripConfirm').innerHTML = tripConfirmHtml(lid, lx ? lx.date : '', res.points || []) +
+          (res.kakao_error || res.portal_error ? '<p class="kh-soft kh-sum-sub">카카오 장소 검색을 못 써서 OpenStreetMap으로 찾았습니다 (' + esc(res.kakao_error || res.portal_error) + ').</p>' : '');
+        $('tripActs').hidden = true;
+        $('tripConfirm').scrollIntoView({ block: 'nearest' });
+      }).catch(function () { el.disabled = false; el.textContent = '주소 확인'; toast('보내지 못했습니다'); });
+      return;
+    }
+    if ((el = t.closest('[data-trip-lookup-cancel]'))) { $('tripConfirm').innerHTML = ''; $('tripActs').hidden = false; $('tripPlace').focus(); return; }
+    if ((el = t.closest('[data-trip-route]'))) {
+      var trid = el.getAttribute('data-trip-route'), body = tripForm(), label = el.textContent;
+      body.id = trid; body.date = el.getAttribute('data-date');
+      if (el.getAttribute('data-confirmed')) body.confirmed = (S.tripPts || []).map(function (p, i) {
+        var pick = document.querySelector('input[name="tripPt' + i + '"]:checked'), c = (p.candidates || [])[pick ? +pick.value : 0];
+        return c ? { query: p.query, lat: c.lat, lon: c.lon, label: c.label, via: c.via } : null;
+      });
+      el.disabled = true; el.textContent = '경로 찾는 중…';
+      api('/api/trips/route', body).then(function (res) {
+        if (!res.ok) { el.disabled = false; el.textContent = label; toast(res.error || '경로를 찾지 못했습니다'); return; }
+        toast(res.warning || ('유류비 ' + (res.trip.cost != null ? won(res.trip.cost) + '원' : '계산') + ', 캡처를 저장했습니다'));
+        api('/api/app/leave?year=' + (S.leave.year || leaveData().year || today().getFullYear())).then(function (r2) { if (r2.leave && r2.leave.year) { S.leave.year = r2.leave.year; S.leave.data = r2.leave; leaveSheet(trid); render(); } });
+      }).catch(function () { el.disabled = false; el.textContent = label; toast('보내지 못했습니다'); });
       return;
     }
     if ((el = t.closest('[data-trip-save]'))) {

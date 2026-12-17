@@ -16,7 +16,7 @@ function topBar(title, sub) {
 }
 
 function page(title, body) {
-  const head = HEAD.replace("<title>업무 승인</title>", `<title>${escapeHtml(title)}</title>`).replace("</head>", `  ${HEAD_LINKS}\n</head>`);
+  const head = HEAD.replace("<title>킴스 허브</title>", `<title>${escapeHtml(title)}</title>`).replace("</head>", `  ${HEAD_LINKS}\n</head>`);
   return `${head}\n${body}\n</html>`;
 }
 
@@ -83,14 +83,14 @@ export function metricsPage(days, at) {
   }).join("\n") : '<section class="portal-card portal-card--fit"><p class="portal-message">PC가 아직 지표를 올리지 않았습니다.</p></section>';
   return page("업무 지표", `<body class="portal-body portal-body--scroll">
 ${topBar("업무 지표", at ? `PC 동기화 ${new Date(at).toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}` : "")}
-<main class="portal-main portal-main--single">${cards}<a class="hub-btn portal-btn portal-back" href="/">승인 화면으로</a></main>
+<main class="portal-main portal-main--single">${cards}<a class="hub-btn portal-btn portal-back" href="/">처음 화면으로</a></main>
 </body>`);
 }
 
 export function portalPage() {
-  return page("업무 승인", `<body class="portal-body">
+  return page("킴스 허브", `<body class="portal-body">
 <header class="portal-top">
-  <div class="portal-top-row"><div class="portal-brand">${LOGO}<div><h1 class="hub-title">업무 승인</h1><p class="hub-sub" id="sub">불러오는 중</p></div></div></div>
+  <div class="portal-top-row"><div class="portal-brand">${LOGO}<div><h1 class="hub-title">킴스 허브</h1><p class="hub-sub" id="sub">불러오는 중</p></div></div></div>
   <div class="portal-kpis" id="kpis" aria-label="오늘 상태"></div>
 </header>
 <main class="portal-main">

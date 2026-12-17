@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from scripts import dev_flow, doc_html, prep_work
+from scripts import dev_flow, doc_html, hub_routes, prep_work, svg_fig
 
 
 @pytest.fixture
@@ -14,7 +14,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(prep_work, "QUEUE_JSON", tmp_path / "prep" / "queue.json")
     monkeypatch.setattr(dev_flow, "DEV_DIR", tmp_path / "dev")
     sent, jobs = [], []
-    monkeypatch.setattr(prep_work, "notify", lambda title, msg: sent.append((title, msg)))
+    monkeypatch.setattr(prep_work, "notify", lambda title, msg, **kw: sent.append((title, msg)))
     monkeypatch.setattr(prep_work, "_enqueue", lambda item, comment="": jobs.append((item["kind"], item["id"], comment)))
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -98,9 +98,17 @@ def test_full_flow_req_plan_design_code_manual_slides(env, monkeypatch):
     assert "Jira 큰틀 APPL-900" in res["item"]["note"] and any("완료" in t for t, _ in env["sent"])
 
     design = _stage_item("dev_design")
-    _write(design, "SW설계문서.md", "# 설계\n\n## 3. 모듈 설계\n- 바코드\n")
+    _write(design, "SW설계문서.md", "# 설계\n\n## 2. 소프트웨어 구성\n\n![그림 1 구성](images/fig01_architecture.svg)\n\n## 3. 모듈 설계\n- 바코드\n")
+    fig = svg_fig.Fig(900, 200)
+    fig.arrow([fig.box(20, 20, 200, 80, "앱").right, fig.box(300, 20, 200, 80, "엔진", kind="new").left], label="Start()")
+    fig.save(prep_work.item_dir(design) / "images" / "fig01_architecture.svg")
     prep_work.ready(design["id"])
+    assert [f["path"] for f in prep_work.get(design["id"])["files"]] == ["SW설계문서.md"]
+    preview = hub_routes.render_prep_doc(design["id"], 0)
+    assert '<figure class="doc-fig"><svg' in preview and "승인 전 미리보기" in preview and hub_routes.render_prep_doc(design["id"], 5) is None
     res = prep_work.decide(design["id"], "approve")
+    built = next((env["tmp"] / "dev").rglob("SW설계문서.html"))
+    assert (built.parent / "images" / "fig01_architecture.svg").is_file() and '<figure class="doc-fig"><svg' in built.read_text(encoding="utf-8")
     assert "코드 변경안 1건" in res["follow"]
     code = _stage_item("code")
     assert code["key"] == "APPL-901" and code["repo"] == str(env["repo"])
@@ -164,3 +172,29 @@ def test_doc_html_render():
     assert "<nav class=\"doc-toc\"" in page and 'href="#개요"' in page and "<strong>굵게</strong>" in page and "&lt;b&gt;x&lt;/b&gt;" in page
     assert "<pre><code>print(1)</code></pre>" in page and "<blockquote>인용</blockquote>" in page and page.count("<h1>") == 1
     assert doc_html.split_slides("# a\n---\n## b\n---\n") == ["# a", "## b"]
+
+
+def test_doc_figures_inline_and_safe(tmp_path):
+    (tmp_path / "images").mkdir()
+    (tmp_path / "images" / "a.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+    (tmp_path / "images" / "bad.svg").write_text('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" onload="x()"><script>alert(1)</script>'
+                                                 '<a href="javascript:y()"><rect/></a></svg>', encoding="utf-8")
+    (tmp_path.parent / "secret.svg").write_text("<svg>TOPSECRET</svg>", encoding="utf-8")
+    md = ("<!-- 지침: 지운다 -->\n## 그림\n![그림 1 사진](images/a.png)\n![그림 2 나쁜](images/bad.svg)\n![밖](../secret.svg)\n"
+          "![없음](images/none.svg)\n```html\n<!-- 코드 주석은 둔다 -->\n```\n문장 ![인라인](images/a.png) 은 그대로\n")
+    page = doc_html.render_doc("시험", md, "", tmp_path)
+    assert "지침" not in page and "&lt;!-- 코드 주석은 둔다 --&gt;" in page
+    assert 'src="data:image/png;base64,' in page and "<figcaption>그림 1 사진</figcaption>" in page
+    assert "alert(1)" not in page and "onload" not in page and "javascript:" not in page and 'aria-label="그림 2 나쁜"' in page
+    assert "TOPSECRET" not in page and page.count("그림 파일 없음") == 2
+    assert doc_html.render_doc("시험", "![그림](images/a.png)").count("그림 파일 없음") == 1
+
+
+def test_sw_design_template_shape():
+    text = (Path(__file__).resolve().parents[1] / "scripts" / "templates" / "sw_design_template.md").read_text(encoding="utf-8")
+    heads = [l for l in text.splitlines() if l.startswith("## ")]
+    assert [h.split(" ", 2)[1] for h in heads[:16]] == [f"{n}." for n in range(1, 17)] and heads[-1] == "## 변경 이력"
+    assert "<!--" not in doc_html.render_doc("양식", text) and text.count("![그림") >= 5
+    svg = svg_fig.Fig(900, 100)
+    svg.box(10, 10, 100, 50, "A & B")
+    assert svg.svg().startswith("<svg") and "A &amp; B" in svg.svg() and 'marker id="ah-red"' in svg.svg()

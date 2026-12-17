@@ -481,11 +481,11 @@ def card_attendance(kind: str = "", start: str = "", end: str = "", reason: str 
             extra = (f", 장소 {intent['place']}" if intent["place"] else "") + \
                     (f", {'목적' if kind == 'trip' else '사유'} {intent['reason']}" if intent["reason"] else "")
             intent["message"] = intent["message"].split(",")[0] + extra
-            if approvers:
-                names = hc.parse_approvers("결재 " + str(approvers))[0]
-                if names:
-                    intent["approvers"] = names
-                    intent["message"] += ", 결재 " + " → ".join(names)
+            names = hc.parse_approvers("결재 " + str(approvers))[0] if approvers else []
+            if names:
+                intent["approvers"], intent["approvers_default"] = names, False
+            if intent.get("approvers"):
+                intent["message"] += ", 결재 " + " → ".join(intent["approvers"]) + (" (기본)" if intent.get("approvers_default") else "")
     if intent.get("action") not in ("leave", "trip"):
         return {"error": intent.get("message") or "근태 내용을 알아듣지 못했습니다"}
     card = _card("attendance", {"intent": intent}, intent["message"],
@@ -673,6 +673,7 @@ def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 HELP = ("이런 말을 알아듣습니다.\n"
         "- 근태: \"다음 주 화요일 오후 반차, 사유 병원\", \"12/15~17 부산 출장\"\n"
         "- 찾기: \"검색 MCP\", \"자산 조사 메일 찾아줘\", \"회의록 납기 찾아줘\", \"파일 견적서 찾아줘\" (커밋·메일·Jira·문서·회의록·PC 파일·결재 문서를 한 번에, 걸린 줄까지)\n"
+        "- 파일: \"그린코어 견적 파일 찾아줘\" (메일 첨부·PC 파일을 이름·내용으로) → \"1번 열어줘\" (PC에서 열기)\n"
         "- 회의록: \"회의록\" (최근 목록), \"지난 회의에서 납기 뭐라고 했어?\" (찾아서 걸린 줄을 보여 줌)\n"
         "- Claude 에게 맡기기: \"클로드에게: 이번 주 회의록 정리해서 보고서로\"\n"
         "- 조회: \"오늘 할 일\", \"지연된 작업\", \"마감 위험\", \"연차 몇 개 남았어\", \"이번 주 커밋\", \"승인 대기\"\n"
@@ -745,6 +746,22 @@ def _fmt_approvals(a: dict[str, Any]) -> str:
     return "승인 대기\n" + "\n".join(lines)
 
 
+FILL_ONLY_RE = re.compile(r"\s*,?\s*(채워만|채우기만|작성만|초안(?:으로|만)?|상신\s*(?:은|하지|말고|안)[^,]*?)\s*(?:해\s*)?(?:줘|주세요|둬|둬줘)?\s*$")
+
+
+def submit_request_reply(intent: dict[str, Any], via: str = "hub") -> str:
+    res = _mod("gw_submit").request(intent, via)
+    if not res.get("ok"):
+        return res.get("error") or "근태 상신 요청을 만들지 못했습니다"
+    place = res.get("place") or {}
+    hint = _mod("gw_submit").fill_hint(intent)
+    return (f"근태 상신 승인 요청을 만들었습니다: {res['item']['title']}\n"
+            + (f"출장지 주소: {place.get('label', '')}\n" if place else "")
+            + (f"{hint}\n" if hint else "")
+            + "폰 알림이나 킴스 허브 승인 대기에서 내용을 보고 승인하면 그룹웨어에 상신합니다. 채워만 두려면 \"…채워만 줘\"라고 하세요.")
+
+
+ASK_CLAUDE_RE = re.compile(r"^(?:클로드|claude)\s*(?:에게|한테)?\s*[:：]\s*(.+)$", re.I | re.S)
 GW_RE = re.compile(r"(메일함|안\s*읽은|받은\s*메일|보낸\s*메일|메일.{0,8}(요약|써|작성|초안|답장|정리|기록)|답장|"
                    r"일정.{0,6}(등록|추가|잡아|넣어|삭제|지워|바꿔|옮겨|변경)|(내|오늘|내일|이번\s*주)\s*일정|그룹웨어|아마란스)")
 
@@ -842,12 +859,19 @@ def content_question_reply(text: str) -> dict[str, Any] | None:
     return {"text": "\n".join(lines)}
 
 
-def rule_reply(text: str) -> dict[str, Any] | None:
+def rule_reply(text: str, via: str = "hub") -> dict[str, Any] | None:
     raw = text.strip()
     compact = re.sub(r"\s+", "", raw)
     if re.fullmatch(r"(도움말|help|\?|뭐할수있어\??|사용법)", compact, re.I):
         return {"text": HELP}
-    m = re.match(r"^(?:클로드|claude)\s*(?:에게|한테)?\s*[:：]\s*(.+)$", raw, re.I | re.S)
+    filled = _mod("gw_submit").fill_reply(raw, via)
+    if filled:
+        return {"text": filled}
+    att = _mod("mail_attach")
+    picked = att.pick_reply(raw, via) or att.find_reply(raw, via)
+    if picked:
+        return {"text": picked}
+    m = ASK_CLAUDE_RE.match(raw)
     if m:
         res = act_ask_claude(m.group(1).strip())
         return {"text": "Claude 에게 맡겼습니다. 다음 Claude 차례(평일 08:40·12:40·17:40)에 정리해 문서 기록부에 남기고, 끝나면 알려 드립니다."
@@ -877,9 +901,12 @@ def rule_reply(text: str) -> dict[str, Any] | None:
     hc = _mod("hub_command")
     intent = hc.parse_command(raw)
     if intent.get("action") in ("leave", "trip"):
-        res = card_attendance(text=raw)
-        if res.get("card"):
-            return {"text": "아래 내용으로 근태신청서를 채울까요?", "cards": [res["card"]]}
+        if FILL_ONLY_RE.search(raw):
+            res = card_attendance(text=FILL_ONLY_RE.sub("", raw).strip())
+            if res.get("card"):
+                return {"text": "아래 내용으로 근태신청서를 채울까요? (상신은 직접)", "cards": [res["card"]]}
+        else:
+            return {"text": submit_request_reply(intent, via)}
     if intent.get("action") == "query_leave":
         return {"text": _fmt_leave(tool_leave())}
     if re.search(r"회의", raw) and re.search(r"(녹음|전사|회의록|받아\s*적)", raw):
@@ -924,10 +951,13 @@ def rule_reply(text: str) -> dict[str, Any] | None:
 # 폰 포털에서 온 질문은 읽기만 하는 규칙으로 PC 안에서 답한다. Gemini 는 부르지 않고(비용 없음),
 # 실행(근태 기입, Jira, 그룹웨어 메일, 회의록 등)은 PC 허브로 돌린다. 메일 본문은 답에 넣지 않는다.
 
-PHONE_HELP = ("폰에서는 조회만 됩니다. 이렇게 물어보세요.\n"
+PHONE_HELP = ("폰에서는 조회, 근태 상신 요청, Claude 에게 맡기기가 됩니다. 이렇게 물어보세요.\n"
               "- \"GreencoreMaster 이번 주 어때?\" (프로젝트 이름 + 오늘/이번 주/이번 달)\n"
               "- \"오늘 할 일\", \"지연된 작업\", \"마감 위험\"\n"
               "- \"승인 대기 뭐 있어?\", \"결재 문서\", \"연차 얼마 남았어?\", \"검색 매뉴얼\", \"방문 일정?\"\n"
+              "- \"클로드에게: 오늘 받은 메일 본문까지 정리해줘\" (다음 Claude 차례에 정리해 둠)\n"
+              "- \"12월 18일 그린코어로 출장 직퇴, 사유 시료 전달\" (근태 상신 승인 요청 → 승인하면 상신)\n"
+              "- \"EOL 사양서 파일 찾아줘\" → \"1번 보내줘\" (메일 첨부·PC 파일을 텔레그램으로, 20MB까지)\n"
               "근태 기입, Jira 반영, 메일, 회의록 같은 실행은 PC 킴스 허브에서 해 주세요.")
 PHONE_BLOCK_RE = re.compile(r"(회의.{0,6}(녹음|전사|회의록)|성과\s*정리|새로\s*고침|갱신|링크|만들어|만들기|작성해|써\s*줘|등록|추가|삭제|지워|"
                             r"바꿔|옮겨|변경|신청|올려|상신|승인해|거절해|반영|보내|요약해)")
@@ -969,11 +999,25 @@ def phone_reply(message: str) -> dict[str, Any]:
     if not text:
         return {"text": PHONE_HELP, "via": "phone"}
     blocked = {"text": "이 일은 PC 킴스 허브 챗에서 해 주세요.\n\n" + PHONE_HELP, "via": "phone"}
+    if ASK_CLAUDE_RE.match(text):
+        return {"text": rule_reply(text)["text"], "via": "phone"}
+    filled = _mod("gw_submit").fill_reply(text, "phone")
+    if filled:
+        return {"text": filled, "via": "phone"}
+    try:
+        att = _mod("mail_attach")
+        picked = att.pick_reply(text, "phone") or att.find_reply(text, "phone")
+    except Exception as exc:
+        picked = f"파일을 찾다 오류가 났습니다: {type(exc).__name__}"
+    if picked:
+        return {"text": picked, "via": "phone"}
     try:
         intent = _mod("hub_command").parse_command(text)
     except Exception:
         intent = {}
-    if intent.get("action") in ("leave", "trip") or PHONE_BLOCK_RE.search(text) or GW_RE.search(text):
+    if intent.get("action") in ("leave", "trip"):
+        return {"text": submit_request_reply(intent, "phone"), "via": "phone"}
+    if PHONE_BLOCK_RE.search(text) or GW_RE.search(text):
         return blocked
     if canonical_visit(text) or VISIT_ADDR_RE.match(text) or VISIT_CANCEL_RE.match(text):
         return {"text": "방문·약속 일정은 텔레그램에 \"내일 오후 2시 그린코어 방문\"이나 \"일정: 12/15 14:00 장소, 주소\"로 보내 주세요(물음표 없이). 주소 후보 버튼이 바로 나옵니다.", "via": "phone"}

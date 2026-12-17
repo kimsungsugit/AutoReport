@@ -40,7 +40,7 @@ TASKS_JSON = REPO_ROOT / "reports" / "schedule" / "tasks.json"
 PROJECTS_JSON = SCRIPTS_DIR / "startup_projects.json"
 KINDS = {"mail_reply": "회신 초안", "doc": "문서 준비", "code": "코드 변경안",
          "dev_req": "요구사항 분석서", "dev_plan": "프로그램 계획서", "dev_design": "SW 설계문서", "dev_manual": "사용자 매뉴얼",
-         "dev_slides": "발표 HTML", "dev_change": "요구사항 변경"}
+         "dev_slides": "발표 HTML", "dev_change": "요구사항 변경", "gw_submit": "근태 상신"}
 STATUS = {"preparing": "준비 중", "review": "승인 대기", "approved": "완료", "dismissed": "필요 없음", "failed": "실패"}
 DAILY_LIMIT = {"mail_reply": 8, "doc": 4, "code": 2}
 CODE_RE = re.compile(r"구현|개발|코딩|기능|수정|버그|오류|연동|리팩터|리팩토링|스크립트|자동화|API|파서|변환|테스트\s*코드|모듈|알고리즘|UI|화면|툴|도구",
@@ -103,7 +103,7 @@ def item_dir(item: dict[str, Any]) -> Path:
 
 # --- 알림 (제목만) ---------------------------------------------------------------
 
-def notify(title: str, message: str) -> None:
+def notify(title: str, message: str, buttons: list[dict[str, str]] | None = None) -> None:
     try:
         from notify import send_notification, view_action
 
@@ -114,7 +114,7 @@ def notify(title: str, message: str) -> None:
         ps = _sib("portal_sync")
         cfg = ps.portal_config()
         if cfg.get("enabled"):
-            ps._post(cfg, "/api/pc/telegram/send", {"text": f"{title}\n{message}"[:1000]})
+            ps._post(cfg, "/api/pc/telegram/send", {"text": f"{title}\n{message}"[:1000], **({"buttons": buttons[:3]} if buttons else {})})
     except Exception:
         pass
 
@@ -141,6 +141,8 @@ def create(kind: str, key: str, title: str, source: dict[str, Any], *, due: str 
 
 
 def _enqueue(item: dict[str, Any], comment: str = "") -> None:
+    if item["kind"] == "gw_submit":
+        return
     folder = item_dir(item)
     payload = {"id": item["id"], "dir": str(folder), "source": str(folder / "source.json"), "title": item["title"], "comment": comment}
     if item["kind"] == "code" or item["kind"].startswith("dev_"):
@@ -214,7 +216,8 @@ def scan(today: date | None = None, *, visits: list[dict[str, Any]] | None = Non
         requests = mail_requests.load()
     except Exception:
         mail_requests, requests = None, []
-    for r in mail_candidates(requests, today):
+    # 2026-12-17 사용자 요청: 회신 초안은 묻고 만든다(mail_actions.offer_new 가 텔레그램으로 묻는다). 예전처럼 바로 만들려면 PREP_MAIL_REPLY_AUTO=1.
+    for r in mail_candidates(requests, today) if os.environ.get("PREP_MAIL_REPLY_AUTO") == "1" else []:
         if not room("mail_reply"):
             break
         body_path = mail_requests.body_path(r["id"]) if mail_requests is not None and hasattr(mail_requests, "body_path") else None
@@ -332,7 +335,7 @@ def ready(item_id: str, note: str = "") -> dict[str, Any]:
         i.update(status="review", files=files, note=note[:300], ready_at=_now(), notified_ready="")
         i.setdefault("history", []).append({"at": _now(), "status": "review", "by": "claude"})
     item = _update(item_id, apply)
-    for f in files:
+    for f in files if item["kind"] != "gw_submit" else []:
         if f["role"] in ("reply", "attachment", "doc", "plan"):
             try:
                 path = Path(f["path"]) if Path(f["path"]).is_absolute() else item_dir(item) / f["path"]
@@ -342,13 +345,36 @@ def ready(item_id: str, note: str = "") -> dict[str, Any]:
     return item
 
 
+def _dev_ready_message(item: dict[str, Any]) -> str:
+    lines = [item["title"]]
+    if item["kind"] == "dev_plan":
+        plan = _safe_call(lambda: _sib("dev_flow").plan_preview(item), {})
+        if plan.get("tasks"):
+            lines.append(f"승인하면 Jira 에 큰틀 1개, 작업 {len(plan['tasks'])}개, 부작업 {plan.get('subtask_count', 0)}개를 만들고 "
+                         f"회의 {len(plan.get('meetings') or [])}개를 잡습니다.")
+    elif item["kind"] == "dev_change":
+        lines.append("승인하면 요구사항 분석서가 새 판이 되고, 새 작업은 계획서 개정판으로, 날짜 변경은 Jira 변경 승인 대기로 갑니다.")
+    else:
+        nxt = {"dev_req": "프로그램 계획서", "dev_design": "코드 변경안", "dev_manual": "발표 HTML", "dev_slides": ""}.get(item["kind"], "")
+        lines.append("승인하면 문서를 산출물로 올리고" + (f" 다음 단계({nxt})를 맡깁니다." if nxt else " 개발을 마칩니다."))
+    lines.append("문서는 킴스 허브 → 승인 대기 → 자세히 → '문서로 보기'(폰에서도 그림까지). 고칠 곳이 있으면 거기서 '다시 준비'.")
+    return "\n".join(lines)
+
+
 def flush_notifications() -> int:
     """'승인 요청' 알림은 PC 허브(네트워크가 되는 곳)에서 보낸다. Claude 예약 작업은 망이 막힌 곳에서 ready 를 부르기 때문."""
     sent = 0
     for item in load():
         if item.get("status") != "review" or item.get("notified_ready"):
             continue
-        notify(f"승인 요청 · {KINDS[item['kind']]}", f"{item['title']}\n킴스 허브 승인 대기에서 보고 최종 완료 승인해 주세요.")
+        if item["kind"] == "gw_submit":
+            notify("상신 승인 요청 · 근태", _sib("gw_submit").ready_message(item),
+                   buttons=[{"text": "✅ 승인하고 상신", "data": f"p:{item['id']}:a"}, {"text": "필요 없음", "data": f"p:{item['id']}:d"}])
+        elif item["kind"].startswith("dev_"):
+            notify(f"승인 요청 · {KINDS[item['kind']]}", _dev_ready_message(item),
+                   buttons=[{"text": "✅ 최종 완료 승인", "data": f"p:{item['id']}:a"}])
+        else:
+            notify(f"승인 요청 · {KINDS[item['kind']]}", f"{item['title']}\n킴스 허브 승인 대기에서 보고 최종 완료 승인해 주세요.")
         _update(item["id"], lambda i: i.update(notified_ready=_now()))
         sent += 1
     return sent
@@ -381,6 +407,17 @@ def decide(item_id: str, action: str, *, via: str = "hub", comment: str = "", pr
     if action == "approve" and item["status"] != "review":
         raise ValueError("승인 대기 상태가 아닙니다")
     result: dict[str, Any] = {}
+    if action == "approve" and item["kind"] == "gw_submit":
+        try:
+            result = _sib("gw_submit").on_approved(item, via)
+        except Exception as exc:
+            result = {"ok": False, "error": str(exc)[:200]}
+        if not result.get("ok"):
+            def fail_submit(i: dict[str, Any]) -> None:
+                i.update(note=f"상신 명령을 못 보냄: {result.get('error', '')}"[:300])
+                i.setdefault("history", []).append({"at": _now(), "status": "review", "by": via, "error": result.get("error", "")})
+            _update(item_id, fail_submit)
+            return {"ok": False, "error": result.get("error", ""), "item": get(item_id)}
     if action == "approve" and item["kind"] == "dev_plan":
         result = _sib("dev_flow").register_plan(item, provider)
         if not result.get("ok"):
@@ -411,6 +448,8 @@ def decide(item_id: str, action: str, *, via: str = "hub", comment: str = "", pr
             i["note"] = f"다시 준비: {comment}"[:300] if comment else "다시 준비"
         i.setdefault("history", []).append({"at": _now(), "status": status, "by": via, "comment": comment[:200]})
     item = _update(item_id, apply)
+    if action == "redo" and item["kind"] == "gw_submit":
+        return {"ok": True, "item": _sib("gw_submit").redo(item, comment), "follow": ""}
     if action == "redo":
         _enqueue(item, comment)
     follow = ""
@@ -430,6 +469,10 @@ def decide(item_id: str, action: str, *, via: str = "hub", comment: str = "", pr
             extra = "\n회신은 그룹웨어에서 직접 보내세요 (킴스 허브에서 복사)."
         if item["kind"] == "dev_plan":
             extra = f"\n{result.get('note', '')}"
+        if item["kind"] == "gw_submit":
+            item = _update(item_id, lambda i: i.update(note=result.get("note", "")[:300]))
+            notify("승인 · 근태 상신", f"{item['title']}\n{result.get('note', '')}")
+            return {"ok": True, "item": item, "follow": result.get("note", "")}
         notify(f"완료 · {KINDS[item['kind']]}", f"{item['title']}{extra}" + (f"\n{follow}" if follow else ""))
     return {"ok": True, "item": item, "follow": follow}
 

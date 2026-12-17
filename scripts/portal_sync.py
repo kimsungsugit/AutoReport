@@ -533,6 +533,21 @@ def sync_once(provider_getter: Callable[[], Any] | None = None, last_error: Call
                 _sib("prep_work").flush_notifications()
             except Exception:
                 pass
+            for act in (response.get("mail_actions") or [])[:10]:
+                try:
+                    res = _sib("mail_actions").apply(act, via=str(act.get("via") or "phone")[:10])
+                    if act.get("action") != "skip":
+                        _sib("prep_work").notify("메일 · " + ("처리함" if res.get("ok") else "처리 못 함"), str(res.get("message") or res.get("error") or "")[:400])
+                except Exception as exc:
+                    _sib("prep_work").notify("메일 · 처리 못 함", str(exc)[:200])
+            try:
+                _sib("mail_actions").offer_new()
+            except Exception:
+                pass
+            try:
+                _sib("portal_docs").sync(cfg, post)
+            except Exception:
+                pass
             phone_provider = None
             if response.get("prep_decisions") and provider_getter is not None:
                 try:
@@ -549,6 +564,8 @@ def sync_once(provider_getter: Callable[[], Any] | None = None, last_error: Call
                 try:
                     if dr.get("type") == "change":
                         _sib("dev_flow").request_change(str(dr.get("id") or ""), str(dr.get("text") or ""), via="phone")
+                    elif dr.get("type") == "stage":
+                        _sib("dev_flow").restart_stage(str(dr.get("id") or ""), str(dr.get("stage") or ""), via="phone")
                     else:
                         _sib("dev_flow").create(str(dr.get("name") or ""), str(dr.get("requirements") or ""), repo=str(dr.get("repo") or ""),
                                                 start=str(dr.get("start") or ""), via="phone")
@@ -584,7 +601,7 @@ def send_login_link(cfg: dict[str, Any] | None = None) -> dict[str, Any]:
 
     if not ntfy_config()["topic"]:
         return {"ok": False, "error": "텔레그램·ntfy 둘 다 연결되지 않았습니다"}
-    send_notification("업무 승인 포털", "12시간 동안 쓸 수 있는 포털 링크입니다.", priority=3, tags=["link"],
+    send_notification("킴스 허브 폰 링크", "12시간 동안 쓸 수 있는 포털 링크입니다.", priority=3, tags=["link"],
                       actions=[view_action("포털 열기", login_link(cfg))])
     return {"ok": True, "channel": "ntfy"}
 

@@ -82,6 +82,17 @@ def upsert(records: list[dict[str, Any]]) -> dict[str, Any]:
                 "calendar": bool(raw.get("calendar", previous.get("calendar", False))),
                 "first_seen": previous.get("first_seen") or now, "updated_at": now,
             }
+            if kind == "trip":
+                detail = raw.get("trip") if isinstance(raw.get("trip"), dict) else None
+                if detail:
+                    fields = detail.get("fields") if isinstance(detail.get("fields"), dict) else {}
+                    store[doc_id]["trip"] = {
+                        "place": str(detail.get("place") or "")[:200], "direct_out": bool(detail.get("direct_out")), "direct_in": bool(detail.get("direct_in")),
+                        "start_time": str(detail.get("start_time") or "")[:5], "end_time": str(detail.get("end_time") or "")[:5],
+                        "reason": str(detail.get("reason") or "")[:200],
+                        "fields": {str(k)[:30]: str(v)[:200] for k, v in list(fields.items())[:20]}, "read_at": now}
+                elif previous.get("trip"):
+                    store[doc_id]["trip"] = previous["trip"]
             accepted += 1
         LEAVE_DIR.mkdir(parents=True, exist_ok=True)
         tmp = LEAVE_JSON.with_suffix(".tmp")

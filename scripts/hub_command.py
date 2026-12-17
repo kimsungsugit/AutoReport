@@ -105,13 +105,20 @@ def _reason(text: str) -> str:
 
 
 def _place(text: str) -> str:
-    m = re.search(r"([가-힣A-Za-z0-9]+)\s*(?:으로|로|에)?\s*출장", text)
+    m = re.search(r"([가-힣A-Za-z0-9]+?)\s*(?:으로|로|에)?\s*출장", text)
     if not m:
         return ""
     word = m.group(1)
     if re.fullmatch(r"\d+일?|오늘|내일|모레|[월화수목금토일]요일|주|까지", word):
         return ""
     return word[:40]
+
+
+def default_approvers() -> list[str]:
+    """결재자를 말하지 않았을 때 넣는 결재자 (기본 1차 남주영). .env LEAVE_DEFAULT_APPROVERS="이름, 이름" 으로 바꾼다."""
+    raw = os.environ.get("LEAVE_DEFAULT_APPROVERS")
+    names = [n.strip() for n in (raw if raw is not None else "남주영").split(",") if n.strip()]
+    return names[:2]
 
 
 GRADES = ("부사장", "본부장", "센터장", "연구소장", "상무", "전무", "이사", "부장", "차장", "과장", "대리", "주임", "사원", "책임", "선임",
@@ -202,6 +209,11 @@ def parse_command(text: str, today: date | None = None) -> dict[str, Any]:
     if kind != "annual" and kind != "trip":
         end = start
     begin_time, end_time = slot_times()[kind]
+    direct_out = kind == "trip" and bool(re.search(r"직출", raw))
+    direct_in = kind == "trip" and bool(re.search(r"직퇴", raw))
+    if direct_out or direct_in:
+        raw = re.sub(r"\s*,?\s*직출\s*(?:하고|후|,|·|및|/)?\s*", " ", raw)
+        raw = re.sub(r"\s*,?\s*직퇴\s*", " ", raw).strip()
     reason = _reason(raw)
     place = _place(raw) if kind == "trip" else ""
     if reason and place and reason.startswith(place):
@@ -212,10 +224,15 @@ def parse_command(text: str, today: date | None = None) -> dict[str, Any]:
     summary = f"{days} {LABELS[kind]}" + (f" {begin_time}~{end_time}" if begin_time and kind != "annual" else "")
     if place:
         summary += f", 장소 {place}"
+    if direct_out or direct_in:
+        summary += ", " + " · ".join(x for x in ("직출" if direct_out else "", "직퇴" if direct_in else "") if x)
     if reason:
         summary += f", {'목적' if kind == 'trip' else '사유'} {reason}"
+    approvers_default = not approvers
+    if approvers_default:
+        approvers = default_approvers()
     if approvers:
-        summary += ", 결재 " + " → ".join(approvers)
+        summary += ", 결재 " + " → ".join(approvers) + (" (기본)" if approvers_default else "")
     warnings = []
     if start.weekday() >= 5 or end.weekday() >= 5:
         warnings.append("주말이 들어 있습니다")
@@ -231,4 +248,5 @@ def parse_command(text: str, today: date | None = None) -> dict[str, Any]:
     return {"action": "trip" if kind == "trip" else "leave", "kind": kind, "label": LABELS[kind],
             "form_label": FORM_LABELS[kind], "title_tag": TITLE_TAGS[kind],
             "start": start.isoformat(), "end": end.isoformat(), "start_time": begin_time, "end_time": end_time,
-            "reason": reason, "place": place, "approvers": approvers, "message": summary, "warnings": warnings}
+            "reason": reason, "place": place, "direct_out": direct_out, "direct_in": direct_in, "approvers": approvers, "approvers_default": approvers_default,
+            "message": summary, "warnings": warnings}

@@ -21,7 +21,7 @@ ICON_PNG_NAMES = ("icon-192.png", "icon-512.png", "icon-maskable-512.png", "appl
 
 
 def render_head_module() -> str:
-    head = ops_head("업무 승인", HUB_CSS + PORTAL_CSS)
+    head = ops_head("킴스 허브", HUB_CSS + PORTAL_CSS)
     return "// scripts/build_portal_assets.py 가 생성. 직접 고치지 말고 design_system.py 를 고친 뒤 다시 생성.\n" \
         f"export const HEAD = {json.dumps(head, ensure_ascii=False)};\n"
 

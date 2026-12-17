@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from datetime import date
 
-from scripts import doc_drafts, doc_registry, hub_command, hub_routes, leave_ledger, task_progress
+from scripts import doc_drafts, doc_registry, hub_chat, hub_command, hub_routes, leave_ledger, task_progress
 
 TODAY = date(2026, 12, 10)
 
@@ -141,7 +141,7 @@ def test_mail_request_flow(tmp_path, monkeypatch):
     monkeypatch.setattr(doc_registry, "HISTORY_DIR", tmp_path / "docs" / "history")
     monkeypatch.setattr(doc_registry, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(hub_routes, "ACTIVITY_DIR", tmp_path / "activity")
-    item = mail_requests.add({"mail_key": "k1", "subject": "RE: [요청] 시험 결과 자료 송부", "sender": "홍길동 <hong@x>", "due": "2026-12-15", "score": 8, "mail_url": "https://gw/m/1"})
+    item = mail_requests.add({"mail_key": "k1", "subject": "RE: [요청] 시험 결과 자료 송부", "sender": "홍길동 <hong@x>", "due": "2099-12-15", "score": 8, "mail_url": "https://gw/m/1"})
     assert item["status"] == "pending" and item["summary"] == "시험 결과 자료 송부"
     assert mail_requests.add({"mail_key": "k1", "subject": "중복"})["id"] == item["id"]
     vague = mail_requests.add({"mail_key": "k2", "subject": "회의록 공유", "ambiguous": True})
@@ -158,7 +158,7 @@ def test_mail_request_flow(tmp_path, monkeypatch):
 
     provider = Provider()
     done = mail_requests.decide(item["id"], True, provider)
-    assert done["status"] == "approved" and done["created_key"] == "APPL-77" and done["end"] == "2026-12-15"
+    assert done["status"] == "approved" and done["created_key"] == "APPL-77" and done["end"] == "2099-12-15"
     assert provider.calls[0][0][0] == "task" and provider.calls[0][0][1] == "시험 결과 자료 송부"
     assert mail_requests.decide(item["id"], True, provider)["created_key"] == "APPL-77" and len(provider.calls) == 1
     assert mail_requests.mail_links()["APPL-77"]["sender"] == "홍길동 <hong@x>"
@@ -254,7 +254,7 @@ def test_leave_command_with_approvers(tmp_path, monkeypatch):
         "12/22 연차 결재자는 이류환 책임, 이영우 상무로": (["이류환 책임", "이영우 상무"], ""),
         "12월 22일 연차 결재 김지은, 박하은": (["김지은", "박하은"], ""),
         "내일 오후 반차 결재 이수진님으로": (["이수진"], ""),
-        "12월 22일 연차, 사유 병원": ([], "병원"),
+        "12월 22일 연차, 사유 병원": (["남주영"], "병원"),
     }
     for text, (names, reason) in cases.items():
         intent = hub_command.parse_command(text, TODAY)
@@ -266,6 +266,10 @@ def test_leave_command_with_approvers(tmp_path, monkeypatch):
     monkeypatch.setattr(hub_routes, "COMMANDS_QUEUE", tmp_path / "queue.json")
     cmd = hub_routes.queue_command({**trip, "approvers": ["이영우<script>", "이류환", "셋째"]})
     assert cmd["intent"]["approvers"] == ["이영우script", "이류환"]
+    plain = hub_command.parse_command("12월 22일 연차", TODAY)
+    assert plain["approvers"] == ["남주영"] and plain["approvers_default"] and plain["message"].endswith("결재 남주영 (기본)")
+    assert hub_routes.queue_command(plain)["intent"]["approvers"] == ["남주영"]
+    monkeypatch.setenv("LEAVE_DEFAULT_APPROVERS", "")
     assert "approvers" not in hub_routes.queue_command(hub_command.parse_command("12월 22일 연차", TODAY))["intent"]
 
 
@@ -291,3 +295,27 @@ def test_opened_mail_body_saved_linked_and_searchable(tmp_path, monkeypatch):
     else:
         raise AssertionError("empty subject must fail")
 
+
+
+def test_phone_can_hand_mail_summary_to_claude(monkeypatch):
+    asked = []
+    monkeypatch.setattr(hub_chat, "act_ask_claude", lambda req: asked.append(req) or {"queued": True})
+    res = hub_chat.phone_reply("클로드에게: 메일 요약 — 12/15에 받은 메일 4통(2026-12-15 기준). 본문까지 읽고 정리.")
+    assert asked and asked[0].startswith("메일 요약") and "Claude 에게 맡겼습니다" in res["text"]
+    assert "PC 킴스 허브 챗에서" in hub_chat.phone_reply("안 읽은 메일 요약해줘")["text"]
+
+
+def test_trip_detail_from_groupware_doc(tmp_path, monkeypatch):
+    monkeypatch.setattr(leave_ledger, "LEAVE_DIR", tmp_path)
+    monkeypatch.setattr(leave_ledger, "LEAVE_JSON", tmp_path / "records.json")
+    trip = {"place": "", "reason": "현보 본사 마스터EOL 셋업", "direct_out": True, "direct_in": True, "start_time": "08:30", "end_time": "17:40",
+            "fields": {"현지출퇴근·출근": "✓", "현지출퇴근·퇴근": "✓"}}
+    assert leave_ledger.upsert([{"docId": "111860", "kind": "trip", "date": "2026-12-16", "status": "pending", "trip": trip}])["accepted"] == 1
+    rec = leave_ledger.load()["records"]["111860"]
+    assert rec["trip"]["direct_out"] and rec["trip"]["reason"] == "현보 본사 마스터EOL 셋업" and rec["trip"]["fields"]["현지출퇴근·퇴근"] == "✓"
+    leave_ledger.upsert([{"docId": "111860", "kind": "trip", "date": "2026-12-16", "status": "approved"}])
+    assert leave_ledger.load()["records"]["111860"]["trip"]["direct_in"]
+    intent = hub_command.parse_command("12월 17일 그린코어로 출장 직출 직퇴", TODAY)
+    assert intent["place"] == "그린코어" and intent["direct_out"] and intent["direct_in"] and "직출 · 직퇴" in intent["message"]
+    kept = hub_routes.queue_command(intent)["intent"]
+    assert kept["direct_out"] is True and kept["direct_in"] is True

@@ -79,6 +79,7 @@ AutoReport/
 - `scripts/leave_ledger.py` 근태 원장(reports/leave/records.json), `GET/POST /api/leave`, 허브 상태 줄 "연차" → 연간 달력 창
 - `scripts/hub_command.py` 명령 칸 해석(규칙), `/api/command/parse`·`/api/command`(토큰) → reports/commands/queue.json → 메일 확장이 근태신청서 기입
 - 근태 결재자(2026-12-14): `hub_command.parse_approvers` 가 "결재 이류환, 이영우 상무", "1차 이류환 2차 이영우", "결재자는 ○○ 책임, ○○ 상무로" 를 intent.approvers(최대 2명, 1차·2차 순서, 이름 뒤 직급·부서는 동명이인 구분용)로 뽑고, 사유·장소 해석 전에 그 부분을 뺀다. 세 글자 이름은 조사를 떼지 않음(지은·하은 보호). 허브 Gemini `fill_attendance` 에 approvers(쉼표 문자열). `queue_command` 가 approvers 를 넘기고, 메일 확장(v0.30.0~)이 신청서를 채운 뒤 결재라인 지정 창에서 넣는다.
+- 기본 결재자(2026-12-15): 결재자를 말하지 않으면 `hub_command.default_approvers()` 가 1차 **남주영**을 넣는다(intent.approvers_default=True, 메시지 "결재 남주영 (기본)"). .env `LEAVE_DEFAULT_APPROVERS="이름, 이름"` 으로 바꾸고 빈 값이면 결재선을 비워 둔다. 확장 쪽 기본값은 팝업 "근태신청서 기본 결재자"(storage `leaveDefaultApprovers`).
 - `scripts/task_progress.py` 일정 대비 커밋 근거(10분 캐시, reports/schedule/progress.json) → 오늘 할 일 목록에 표시
 - `scripts/doc_drafts.py` 문서 산출물 작업의 초안(reports/drafts/<키>.md), `/hub/draft/<키>`
 - `scripts/doc_registry.py` 문서 기록부(로컬 경로, Cloudflare 경로, 작성자 me/claude/together, 수정 히스토리와 판별 사본), `/api/docs`, `/hub/doc/<id>?v=<판>`
@@ -95,7 +96,7 @@ AutoReport/
 ### 허브 챗 (2026-12-11)
 - 머리글 입력칸과 "챗" 단추(단축키 `/`)로 오른쪽 챗 창을 연다. 옛 명령 확인 카드는 챗으로 합쳤다. `scripts/hub_chat.py`, `POST /api/chat`(토큰), `POST /api/chat/(confirm|cancel)/<id>`, `GET /api/chat/history`, 기록은 reports/chat/
 - 순서: 규칙(근태, 할 일, 지연, 연차, 커밋 리포트, 승인 대기, 일정 새로고침, 주간보고, 폰 링크, 결재 문서) → 안 되면 Gemini(REST 함수 호출, gemini-3.5-flash-lite, temperature 1.0, 하루 토큰 예산·사용량 기록). Gemini 에는 제목·키·날짜·숫자만 보내고 메일 발췌는 보내지 않는다
-- Jira 반영, 근태신청서 기입, 메일 요청 처리, 프로젝트 설정 변경은 확인 카드(2시간 유효)를 눌러야 실행. 상신·결재 승인·메일 발송은 하지 않는다
+- Jira 반영, 근태신청서 기입, 메일 요청 처리, 프로젝트 설정 변경은 확인 카드(2시간 유효)를 눌러야 실행. 결재 승인·메일 발송은 하지 않는다. 상신은 사용자가 "근태 상신" 승인 대기 항목을 승인한 것만(2026-12-16 사용자 요청), 확장이 채운 내용을 다시 확인한 뒤 한다
 - 그룹웨어 일(메일함 요약, 메일 초안, 확장 일정 CRUD, 메일함 이동, 메일 전체 기록)은 명령 대기열 `gw_chat` → 메일 확장 v0.29.0 `runHubChat()`이 그룹웨어 탭에서 확장 챗 엔진으로 처리 → `result.text` 를 허브가 챗에 표시(`GET /api/commands/<id>` 4초 간격, 4분까지)
 - 그룹웨어 결재 문서 목록: 메일 확장이 `POST /api/gw/docs`(홈 결재함 eap126A04, 시행문서 eap105A04) → reports/gw/
 - "Claude에 맡기기"(`ask_claude`)는 Claude 대기열 `chat_request` 로 쌓여 예약 작업이 reports/claude_jobs/results/ 에 결과를 쓴다
@@ -211,6 +212,9 @@ python scripts/auto_commit_push.py --dry-run
   - 요구사항 변경(`/api/dev/<id>/change`, 폰 `/api/app/dev-change`): 변경영향분석 + 요구사항 개정판 + `plan_delta.json` → 승인 시 요구사항 판 올림, 날짜 변경은 Jira 변경 승인 대기(create_change), 새 작업은 계획서 개정판, `code` 키는 코드 변경안 다시, `docs` 는 설계·매뉴얼·발표 개정판.
 - 산출물: `reports/dev/<id>/docs/` 에 `요구사항분석서|프로그램계획서|SW설계문서|사용자매뉴얼.md/.html`(A4), `발표자료.html`(16:9, section 한 장씩) + `발표자료.json`(PPT 옮기기용 제목·요점·표·노트). 이전 판은 `docs/history/`. PC 에서 `/hub/dev/<id>/<파일>` 로 연다. CSS 는 `design_system.DOC_CSS / SLIDE_CSS`.
 - 개발 산출물·코드는 Gemini 대체 없이 Claude 만 쓴다(대체 시각이 오면 24시간 미룸). 시험 `tests/test_dev_flow.py`.
+- SW 설계문서 양식(2026-12-15): `scripts/templates/sw_design_template.md` — GreencoreMaster `docs/SW_Design_v2.7` 의 구성·수준(머리말, 1~16장 + 변경 이력, 표 중심, 현행/목표, 코드 변경 계획, 확인 필요, 추적표). Claude 지시는 `claude_jobs_prompt.md` 의 `prep_dev_design`.
+- 그림: `scripts/svg_fig.py` 의 `Fig`(가로 900, 흰 바탕, 맑은 고딕, 남색 상자, 신규=주황, 실패=적갈색)로 `<준비함 폴더>/images/figNN_*.svg`. 본문 한 줄 `![그림 N 제목](images/…)` 를 `doc_html.figure` 가 HTML 안에 넣는다(SVG 는 script·on* 속성 제거, PNG 는 data URI, 폴더 밖 경로 거부, 4MB 상한). `<!-- -->` 주석은 코드 블록 밖에서만 지운다.
+- 승인되면 `dev_flow._render` 가 images 폴더를 `reports/dev/<id>/docs/images` 로 복사하고 HTML 에 그림을 넣는다. 승인 전 미리보기는 `/hub/prep/<id>/doc/<파일 번호>`(준비함 "문서로 보기 (그림 포함)", PC 만).
 
 ## 근태 화면 (2026-12-14)
 - 홈 6번째 칸 = 근태(남은 연차·최근 근태), `#leave`: 연차 사용/부여, 남은 연차(인사 기준일 반영), 출장 횟수·장소 기록 수, 다음 근태, 달별 막대(연차 일수 + 출장 점), 목록(연차·휴가 / 출장 / 전체, 달 눌러 거르기). PC 는 지난해 보기(`/api/app/leave?year=`).
@@ -253,3 +257,57 @@ python scripts/auto_commit_push.py --dry-run
   Windows 의 git(사용자 GitHub 로그인)으로 기본 브랜치면 새 브랜치로 바꿔 커밋하고 push 한다. 결과는 `GET /api/system`.
   main 에 합치기: `POST /api/system/git_merge_main` (앞으로 감기로만, GitHub main 이 앞서 있거나 커밋 안 한 변경이 있으면 멈춤), 노트북은 main 으로 돌아온다.
 
+## 메일 요약 바로가기 (2026-12-15, `scripts/kims_app.py`)
+- 킴스 허브 메일 탭 "메일 요약" → 범위 고르기(오늘 받은·안 읽은·어제·최근 7일·첨부·지금 목록 그대로, 받은 메일만 = box≠SENT) → 화면 안 규칙 요약(Gemini·서버 호출 없음, 폰도 같음).
+- 요약: 사람이 보낸 / 공지·안내(MSUM_NOTICE) / 알림·광고(no-reply·발신전용·(광고)·스팸관리) 나눔, 먼저 볼 메일(요청·회신·검토·결재·회의·긴급 태그 + 마감 날짜, RE: 메일은 미리보기로만 판단), 같은 주제(RE:/FW:/[..] 뗀 제목), 보낸 사람. 항목 누르면 그 메일을 연다.
+- "Claude에게 본문까지 정리 맡기기" = 챗 "클로드에게: 메일 요약 — …"(PC `/api/chat`, 폰 `/api/app/chat` → `phone_reply` 가 ASK_CLAUDE_RE 를 막지 않음) → `chat_request` 일. 지시는 `claude_jobs_prompt.md` 의 "메일 요약" 문단. 시험 `tests/test_app_data.py::test_mail_summary_rules_in_app`(node).
+
+## 출장 경로 캡처·유류비 (2026-12-16, `scripts/trip_route.py`)
+- 킴스 허브 근태 → 출장 항목 → "출장 경로 · 유류비": 출장지·출발지·연비(기본 7 km/L)·유가·왕복 → `POST /api/trips/route` → `trip_route.make`.
+- 출장지 칸에 "A → B" 로 들르는 곳 여럿(최대 6). 왕복이면 마지막 곳에서 출발지로 돌아오는 길까지 실제 경로로 잰다(편도 ×2 아님). 구간마다 거리·시간·주요 도로(`major_roads`: 같은 이름 합치고 1 km·4% 미만 빼고 6개)·IC/JC(카카오 안내만). 캡처는 번호 표시 지도 + 들른 곳 주소 + 구간 표.
+- 경로: 포털 `/api/pc/visit` action `route`(Worker `tripRoute`: 카카오 장소 검색 + 카카오내비 `summary=false` 선, 안 되면 OSRM) → 포털이 옛 버전이거나 실패하면 PC 에서 Nominatim + OSRM.
+- 그림: Pillow 로 OSM 타일(reports/trips/tiles 에 30일 캐시) 위에 경로선·출발/도착 표시 + 아래 표(출장일, 출발지, 출장지, 거리 편도·왕복, 연비·유가, 연료 L) + 유류비 상자. 지금 Python 에 Pillow 가 없으면 Windows Python 으로 `trip_route.py render <기록>`.
+- 저장: reports/trips/<근태 문서 번호>.json + reports/trips/<날짜>_<출장지>.png, 이미지는 `/hub/trip/<번호>.png`. 기본값 reports/trips/settings.json(출발지·유가는 마지막 값, 연비는 "기본값으로" 체크할 때만 바뀜). 출발지·출장지가 같으면 경로를 다시 찾지 않고 다시 계산만.
+- 근태신청서(formId 1222) 출장 표: 번호 | 출장구분(select "출장(외근)") | 시작일시(일자·시간) | 종료일시(일자·시간) | 현지출퇴근(출근·퇴근 체크박스) | 사유(현지 출퇴근 사유 포함). 출장지 칸은 따로 없고 사유에 "장소 목적" 으로 쓴다(예: "현보 본사 마스터EOL 셋업"). 현지출퇴근 출근 체크 = 직출, 퇴근 체크 = 직퇴. 문서 보기 주소 `#/popup?MicroModuleCode=eap&docAuth=0&docID=<번호>&formId=1222&callComp=UBAP002`.
+- 확장이 문서를 볼 때 출장 표를 머리글(2줄, "현지출퇴근·출근" 식) 이름으로 읽어 허브 `/api/leave` records[].trip(place, reason, direct_out/in, 시각, fields)으로 보냄 → leave_ledger 에 저장 → 출장 칸 "신청서" 줄, 출장지 기본값(사유), 직출·직퇴 기본값.
+- 경로: 출발 = 회사(직출이면 집), 끝 = 회사(직퇴면 집). "주소 확인"(`/api/trips/lookup`)이 곳마다 후보 3개를 보여 주고, 사람이 고른 좌표(confirmed)로만 `/api/trips/route`. 통째로 못 찾으면 앞 낱말부터 줄여 찾는다(`shorter`, matched 표시). 회사·집 주소는 settings.json(origin, home).
+- 허브 명령 "12월 17일 그린코어로 출장 직출 직퇴" → intent direct_out/direct_in → 확장이 현지출퇴근 출근·퇴근을 체크하고 사유에 "장소 목적".
+- 카카오 장소 검색은 카카오 디벨로퍼스 AutoReport 앱(ID 1693217) "제품 설정 → 카카오맵" 사용 설정이 ON 이어야 한다(2026-12-16 켬, 무료 쿼터 앱이라 다시 끌 수 없음). 꺼져 있으면 Worker `tripPlaces` 가 `kakaoLocalProbe` 결과(403 disabled OPEN_MAP_AND_LOCAL)를 돌려주고, 주소 확인 화면에 "카카오 장소 검색을 못 써서 OpenStreetMap으로" 가 뜬다. 고른 주소는 settings.json places 에 기억.
+- 유류비 = 실제 경로 총거리 ÷ 연비 × 유가, 원 단위 반올림. 포털·폰에는 요약 숫자만(좌표·그림 없음). 시험 `tests/test_trip_route.py`, `cloudflare/portal/test/trip.test.mjs`.
+
+## 근태 상신 승인 흐름 (2026-12-16, `scripts/gw_submit.py`)
+- 요청: 허브 챗·텔레그램·폰 앱 챗에서 근태 문장(예 "12월 18일 그린코어로 출장 직퇴, 사유 시료 전달") → `gw_submit.request` → 준비함(prep_work) kind `gw_submit` "근태 상신" 항목(신청서.md: 종류·날짜·시간·현지출퇴근·사유·결재선, 출장지 카카오 주소 후보) + 폰 알림(포털 링크). Claude 일은 만들지 않는다. "…채워만 줘/초안/상신은 말고" 는 예전처럼 채우기만 하는 확인 카드.
+- 승인(PC 승인 대기 "승인하고 상신" 또는 폰 앱 준비함) → `on_approved` → `hub_routes.queue_command(intent + submit=True + prep_id)` (근무 시간 밖이면 다음 근무일 08:40). "다시 준비"에 남긴 말은 출장지·주소 고침 → 주소 다시 찾아 승인 대기로.
+- 확장(v0.33.0): 채우기 → 결재선 → `content.js submitAttendance`: 임시 저장 본문 물음 "취소" → `readBack` 으로 종류·날짜·시간·현지출퇴근·사유(장소 포함)·제목·결재선 이름을 요청과 비교, 다르면 상신 안 함 → 상단 `div.topBtn` "상신" 클릭 → "…하시겠습니까" 물음만 확인, 그 밖의 창은 실패로 그 글을 돌려줌 → 창이 닫히거나 작성 화면을 떠나면 상신 완료. 결과는 `/api/commands/<id>/filled|failed` 의 `submit` 으로.
+- `finish_command` 가 prep_id 명령이면 `gw_submit.on_command_done`: 완료·실패 알림, 출장 상신 완료면 `after_submit` = 방문 일정 "일정: M/D 08:30 장소 출장, 주소 (n분)" 넣고 1번 후보로 확정(출발 알림) + 회사·집 주소가 있으면 `trip_route.make(req-<prep id>)` 경로 캡처·유류비.
+- 시험 `tests/test_gw_submit.py`, 확장 `node dev/test-trip-fields.mjs`(상신 확인 창·결재선 불일치·오류 창). 실제 상신 화면은 2026-12-16 기준 확인 창 문구를 아직 못 봤다(첫 실제 상신 결과의 dialogs 를 보고 맞출 것).
+- 그룹웨어 로그인 풀림(2026-12-16): 확장 v0.34.0 이 로그인 화면을 보면 아이디(32003161)를 채우고 `POST /api/gw/login-needed` → `hub_routes.gw_login_needed` 가 30분에 한 번 폰 알림. 상신 명령이 로그인 때문에 실패하면(`submit.login`) `gw_submit.on_command_done` 이 항목을 승인 대기(review)로 되돌리고 "로그인한 뒤 다시 승인" 알림. 비밀번호는 Claude 가 넣지 않는다: Claude 가 크롬에서 로그인 화면을 만나면 아이디만 넣고 비밀번호는 `chrome_form_request` 카드로 사용자가 직접 입력(또는 크롬 저장 비밀번호를 사용자가 고름). Windows Hello PIN 끄기(chrome://password-manager/settings)는 확장이 열 수 없는 화면이라 사용자가 직접.
+- 유가 자동(2026-12-16, `scripts/fuel_price.py`): 오피넷 첫 화면 "유가추이" 자료(`/user/main/mainLineChartNewAjax.do`, DIV_CD=M·SIDO_CD=02, 유종 B027/D047/K015, 최근 30일 전국 평균 원/L)를 오늘 값이 없을 때만 읽어 `reports/trips/fuel_price.json` 에 날짜별로 쌓는다(실패 시 1시간 뒤). 첫 화면 HTML 은 NetFunnel 대기 화면이라 못 읽음. `trip_route.price_for`: 직접 넣은 유가 > 그날(없으면 앞날) 오피넷 전국 평균 > 예전 저장 유가. 기록에 `price_source`·`fuel`(gasoline/diesel/lpg, 설정 `fuel` 기본 휘발유). 손으로 넣은 유가는 더 이상 기본값으로 저장하지 않는다. 키 받은 공식 오피넷 API 로 바꾸려면 `fuel_price._fetch` 만 교체.
+- 출장 기본 주소(2026-12-16 사용자): 집 = 영통자이아파트(경기 수원시 영통구 영통로89번길 83), 회사 = 용인기흥테라타워지식산업센터(경기 용인시 기흥구 서천로201번길 11). `reports/trips/settings.json`.
+- 근태 상신 재시도: 상신 버튼을 누르기 전 실패(`submit.clicked == False`: 내용 불일치·결재선 실패·양식 못 엶)와 로그인 풀림(`submit.login`)은 `gw_submit.on_command_done` 이 항목을 승인 대기로 되돌린다. 누른 뒤 실패(`clicked` True)는 approved 로 두고 직접 확인하라고 알림(이중 상신 방지). 예전 확장(키 없음)은 예전처럼.
+- 텔레그램 승인 버튼: `prep_work.notify(..., buttons=[{"text","data":"p:<prep id>:a|d"}])` → Worker `/api/pc/telegram/send` 가 `p:<12hex>:[ad]` 형식만 버튼으로 붙이고 "킴스 허브 열기" 링크 줄을 더한다. 버튼을 누르면 Worker 가 `appPrepDecide`(폰 앱 준비함과 같은 길)로 PC 에 넘기고 메시지에 "✅ 승인함 (텔레그램)" 을 붙인다. 지금은 근태 상신 승인 요청에만 붙인다. 시험 `cloudflare/portal/test/prep_tg.test.mjs`.
+- `tests/test_jira_plan_register.py` CLI 시험은 저장소 위치를 테스트 파일 기준으로 찾는다(예전엔 D:/ 경로 고정이라 다른 곳에서 실패). artest 복사본에는 `.claude/commands`·`.githooks` 도 있어야 test_safe_jira_commands·post-commit 시험이 돈다.
+- 근태 빈 칸 알림(2026-12-17 사용자 요청): `gw_submit.missing`(출장만: 출장지·목적. 근태신청서 안내문상 구분·시작·종료 필수, 현지출퇴근 체크 시 사유 필수라 연차 사유는 안 물음)·`defaults_used`(직출·직퇴 말 없음, 기본 시간)를 요청 답장·승인 요청 알림·신청서.md 에 적는다. 챗/텔레그램/폰에 "사유 …", "목적 …", "장소 …", "직출", "직퇴", "직출 직퇴", "둘 다 아님" 을 보내면 `gw_submit.fill_reply` 가 12시간 안의 가장 최근 근태 상신 승인 대기 신청서에 채우고 다시 알린다(`hub_chat.rule_reply`·`phone_reply` 맨 앞).
+- 그룹웨어 로그인 풀림 기록: `hub_routes.gw_login_needed` 가 시각을 `reports/commands/gw_login_events.json` 에 남긴다(언제 풀리는지 보려고). 실제 로그인 화면은 두 단계(회사코드·아이디 → "다음" → 비밀번호), 주소 `#/login?logout=Y` 는 서버가 세션을 끊은 것. 한 곳 로그인만 유지되는 것으로 보임(크롬 로그인 때 내장 브라우저가 풀림, 2026-12-16).
+
+## 메일 → 다음 할 일 (2026-12-17, `scripts/mail_actions.py`)
+- 사용자 요청: 메일 요약에서 일정 등록·회신 초안(+필요한 자료 초안)·새 개발로 자연스럽게, 단계마다 묻기. 넣은 곳: 허브 앱 메일 화면(PC·폰)과 텔레그램 봇. 메일 확장 요약 패널은 넣지 않음(사용자 선택). 회신 초안은 Claude(본문 PC 밖으로 안 나감).
+- `app_data.mails()` 가 메일마다 `reply`(회신 필요해 보이는 이유: 요청·회신·검토·긴급·기한), `guess`(일정 후보: 날짜·시간·장소·제목), `has_body`, `answer`(이미 고른 것)를 싣는다. 포털로 가는 값은 제목·앞 300자로만 계산(본문에서 뽑은 것도 밖으로 안 보냄). PC 화면의 일정 등록은 `POST /api/mail/guess` 로 본문까지 써서 다시 추정.
+- 허브 앱: 메일을 열면 회신 필요해 보이면 "회신 초안을 만들까요? [회신 초안][회신 + 자료 초안][괜찮아요]", 그리고 "이 메일로 무엇을 할까요? [📅 일정 등록][✉️ 회신 초안][🧩 새 개발]". 각 단계 시트: 회신(알아서/확인·수락/일정 조율/자료 요청 + 자료 초안 체크 + 한 줄 지시), 일정(날짜·시간·제목·장소·길이 확인), 새 개발(이름 확인). PC 는 `POST /api/mail/action`, 폰은 포털 `/api/app/mail-action`.
+- 텔레그램: "메일 요약" 또는 /메일 → 먼저 볼 메일(회신 필요·안 읽음·최근 2일) 6통과 번호별 [📅 일정][✉️ 회신][🧩 개발] 버튼. 버튼 데이터 `m:<메일 id>:<코드>` (r0/r1 회신(자료 빼기/같이) → q<스타일><자료> 확정, e → E 일정 확인·넣기, d → D 개발 확인, x 괜찮아요, c 취소). 일정은 Worker 가 바로 `addVisit`("회의: M/D HH:MM 제목, 장소 (분)"), 회신·개발·괜찮아요는 상태 `mail_actions` 에 쌓아 PC 동기화(`portal_sync` → `mail_actions.apply`)가 처리하고 결과를 알린다.
+- 묻기: `mail_actions.offer_new` 가 동기화마다 36시간 안에 들어온 회신 필요해 보이는 메일을 텔레그램으로 묻는다(한 번에 3통, 하루 12통, 한 번 물은 메일은 다시 안 물음, `reports/mail/offers.json`, `"paused": true` 면 멈춤). 예전처럼 요청 메일에서 회신 초안을 바로 만들던 `prep_work.scan` 의 mail_reply 는 `PREP_MAIL_REPLY_AUTO=1` 일 때만.
+- Claude `prep_mail_reply`: source 의 `with_docs`(자료 초안 만들지), `style`, `note` 를 따른다(claude_jobs_prompt.md).
+- 허브 중복 실행 방지(2026-12-17): 재시작이 겹쳐 jira_proxy 가 두 개 떠서 텔레그램 알림이 두 번 간 일이 있었다. 이제 새로 뜬 허브가 `reports/.proxy.pid` 에 pid 를 쓰고, 다른 pid 를 본 허브는 15초 안에 스스로 끝난다.
+
+## 개발 문서를 폰에서 보기 (2026-12-17, `scripts/portal_docs.py`)
+- 동기화마다 승인된 개발 산출물 HTML(`reports/dev/<id>/docs/*.html`)과 준비함의 개발 문서 초안(승인 대기·승인, `/hub/prep/<id>/doc/<n>` 과 같은 그림 포함 HTML)을 포털에 올린다(`POST /api/pc/doc {key, html}`, 바뀐 것만 — `reports/portal/docs_sent.json` 해시, 없어진 것은 `{keep: [...]}` 로 지움, 한 번에 8개, 1.8MB까지).
+- 폰 킴스 허브(로그인 쿠키)에서 PC 와 같은 주소 `/hub/dev/<id>/<파일>.html`, `/hub/prep/<id>/doc/<n>` 로 열린다. Worker 는 스크립트 막는 CSP 로 보여 준다. 코드·코드 변경안·요구사항 원문(input/)·메일 본문은 올리지 않는다.
+- 폰 개발 화면: 산출물 [열기], 준비함 [문서로 보기 (그림 포함)], [다시 만들기](설계·매뉴얼·발표, `/api/app/dev-stage` → PC `dev_flow.restart_stage`, 준비 중·승인 대기면 거절).
+- 개발 승인 요청 텔레그램은 [✅ 최종 완료 승인] 버튼(`p:<id>:a`)과 "킴스 허브 열기"가 붙고, 계획서는 "Jira 큰틀 1·작업 N·부작업 M·회의 K" 를 적어 보낸다.
+
+## 메일 첨부 저장·찾기·보내기 (2026-12-17, `scripts/mail_attach.py`)
+- 메일 확장(v0.35.0)이 그룹웨어에서 연 메일의 첨부를 받아 `POST /api/mails/attachment` 로 보낸다(광고·no-reply 제외, 파일당 30MB). 허브는 `문서\메일첨부\YYYY-MM\보낸사람_파일이름` 에 저장(같은 내용이면 다시 안 씀, 이름이 겹치면 "(2)"), 기록 `reports/mail/attachments.json`, 확장이 뽑은 글자 `reports/mail/attach_text/<id>.txt`. 저장 위치는 `MAIL_ATTACH_DIR` 로 바꿀 수 있다. 확장이 보낸 사람·날짜를 못 읽으면(실제 메일 화면에서 그랬음) 제목으로 찾은 메일 기록의 보낸 사람·날짜를 쓰고, 예전에 "보낸사람_" 으로 저장된 것은 `known` 호출 때 고쳐 이름을 바꾼다. 실제 확인(12/17): GCPAS 통합 EOL 컨셉 pptx 13.4MB 저장·글자 추출·내용 검색·허브 메일 화면 첨부 목록까지 됨.
+- `POST /api/mails/attachments/known` 은 이미 저장한 첨부 이름(같은 제목·보낸 사람), `POST /api/mail/attach-open`(허브 화면 토큰 필요)은 PC 에서 파일 열기.
+- PC 검색 색인에 source `attach`(이름·보낸 사람·제목·글자 앞 2만 자). Gemini 용 검색 결과에는 첨부 글자를 넣지 않는다.
+- 허브 앱 메일 화면에 그 메일의 첨부 목록과 [열기](PC). 회신 초안 일(prep mail_reply)의 source 에 `attachments`(이름·경로·글자 파일)가 붙어 Claude 가 읽는다.
+- 챗(PC·폰·텔레그램): "그린코어 견적 파일 찾아줘"(파일·첨부·문서·자료·견적서 같은 말이 있어야) → 메일 첨부·PC 파일(문서·바탕 화면·다운로드) 번호 목록. 이어서 "1번 열어줘"(PC 허브 챗) / "1번 보내줘"(폰·텔레그램 → Worker `/api/pc/telegram/document` 가 텔레그램 sendDocument, 20MB까지, 사람이 요청할 때만). 마지막 목록은 `reports/mail/last_found.json`.

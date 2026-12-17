@@ -146,6 +146,27 @@ def create_change(body: dict[str, Any]) -> dict[str, Any]:
     return change
 
 
+GW_LOGIN_NOTICE = {"at": 0.0}
+
+
+def gw_login_needed(filled: bool, now: float | None = None) -> dict[str, Any]:
+    """확장이 그룹웨어 로그인 화면을 만났을 때: 시각을 남기고(왜·언제 풀리는지 보려고) 30분에 한 번 폰 알림."""
+    now = datetime.now().timestamp() if now is None else now
+    try:
+        path = COMMANDS_QUEUE.parent / "gw_login_events.json"
+        events = list(read_json(path, {"events": []}).get("events") or [])
+        events.append(datetime.fromtimestamp(now).isoformat(timespec="seconds"))
+        write_json(path, {"events": events[-200:]})
+    except Exception:
+        pass
+    if now - GW_LOGIN_NOTICE["at"] < 30 * 60:
+        return {"ok": True, "notified": False}
+    GW_LOGIN_NOTICE["at"] = now
+    _sibling("prep_work").notify("그룹웨어 로그인 필요", ("아이디는 채워 두었습니다. " if filled else "")
+                                 + "PC 크롬 그룹웨어 탭에서 비밀번호 칸을 눌러 저장된 비밀번호를 고르고 로그인해 주세요. 로그인 전에는 근태 상신과 메일 모으기가 멈추고, 로그인하면 이어서 합니다.")
+    return {"ok": True, "notified": True}
+
+
 def _sibling(name: str):
     module = sys.modules.get(f"scripts.{name}") or sys.modules.get(name)
     if module is not None:
@@ -179,6 +200,11 @@ def queue_command(intent: dict[str, Any]) -> dict[str, Any]:
     approvers = [re.sub(r"[^가-힣A-Za-z ]", "", str(a)).strip()[:20] for a in (intent.get("approvers") or [])[:2]]
     if any(approvers):
         keep["approvers"] = [a for a in approvers if a]
+    for flag in ("direct_out", "direct_in", "submit"):
+        if intent.get(flag):
+            keep[flag] = True
+    if re.fullmatch(r"[0-9a-f]{12}", str(intent.get("prep_id") or "")):
+        keep["prep_id"] = intent["prep_id"]
     return _append_command(keep, _sibling("kr_holidays").filing_time().isoformat())
 
 
@@ -241,7 +267,7 @@ def due_commands(now: datetime | None = None) -> list[dict[str, Any]]:
 
 
 def finish_command(command_id: str, status: str, note: str = "", filled: dict[str, Any] | None = None,
-                   result: dict[str, Any] | None = None) -> dict[str, Any]:
+                   result: dict[str, Any] | None = None, submit: dict[str, Any] | None = None) -> dict[str, Any]:
     if status not in ("filled", "failed", "cancelled"):
         raise ValueError("status 는 filled, failed, cancelled 중 하나")
     kept = {k: str(v)[:80] for k, v in (filled or {}).items() if k in ("form", "start", "end", "title") and v}
@@ -256,9 +282,20 @@ def finish_command(command_id: str, status: str, note: str = "", filled: dict[st
                     command["result"] = {"text": str(result.get("text") or "")[:4000],
                                          "tools": [str(t)[:40] for t in (result.get("tools") or [])][:10],
                                          "view": str(result.get("view") or "")[:20]}
+                if isinstance(submit, dict):
+                    command["submit"] = {"submitted": bool(submit.get("submitted")), "error": str(submit.get("error") or "")[:300],
+                                         "dialogs": [str(d)[:200] for d in (submit.get("dialogs") or [])][:5], "login": bool(submit.get("login")),
+                                         "clicked": bool(submit["clicked"]) if "clicked" in submit else None}
                 write_json(COMMANDS_QUEUE, {"commands": commands})
-                return command
-    raise KeyError("명령을 찾을 수 없습니다")
+                break
+        else:
+            raise KeyError("명령을 찾을 수 없습니다")
+    if (command.get("intent") or {}).get("prep_id"):
+        try:
+            _sibling("gw_submit").on_command_done(command, status, str(note), command.get("submit"))
+        except Exception:
+            pass
+    return command
 
 
 def _safe(fn: Callable[[], Any], default: Any) -> Any:
@@ -692,6 +729,33 @@ def handle_get(handler: Any, parsed: Any, ctx: HubContext) -> bool:
     if path == "/api/prep":
         ctx.json_response(handler, {"items": _sibling("prep_work").listing()})
         return True
+    match = re.fullmatch(r"/hub/trip/([0-9A-Za-z_-]{1,40})\.png", path)
+    if match:
+        png = _sibling("trip_route").png_for(match.group(1))
+        if png is None:
+            ctx.json_response(handler, {"ok": False, "error": "not found"}, 404)
+            return True
+        body = png.read_bytes()
+        handler.send_response(200)
+        handler.send_header("Content-Type", "image/png")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
+    match = re.fullmatch(r"/hub/prep/([0-9a-f]{12})/doc/(\d{1,2})", path)
+    if match:
+        page = render_prep_doc(match.group(1), int(match.group(2)))
+        if page is None:
+            ctx.json_response(handler, {"ok": False, "error": "not found"}, 404)
+            return True
+        body = page.encode("utf-8")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
     match = re.fullmatch(r"/hub/dev/([0-9a-f]{12})/([^/]{1,80}\.(?:html|md|json))", path)
     if match:
         from urllib.parse import unquote
@@ -826,18 +890,33 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
                     res = dev.request_change(m.group(1), str(body.get("text") or "")[:4000])
                     ctx.json_response(handler, {"ok": True, "prep_id": res.get("prep_id", "")})
                 else:
-                    project = dev.load(m.group(1))
-                    if not project:
-                        raise KeyError(m.group(1))
-                    stage = str(body.get("stage") or "")
-                    if stage not in ("req", "plan", "design", "manual", "slides"):
-                        raise ValueError("다시 만들 수 있는 단계가 아닙니다")
-                    item = dev.start_stage(project, stage, comment=str(body.get("comment") or "")[:300])
-                    ctx.json_response(handler, {"ok": bool(item), "prep_id": item["id"] if item else "", "error": "" if item else "이미 준비 중입니다"})
+                    ctx.json_response(handler, dev.restart_stage(m.group(1), str(body.get("stage") or ""), str(body.get("comment") or "")))
         except KeyError:
             ctx.json_response(handler, {"ok": False, "error": "개발을 찾지 못했습니다"}, 404)
         except (ValueError, RuntimeError, OSError) as exc:
             ctx.json_response(handler, {"ok": False, "error": str(exc)[:300]}, 400)
+        return True
+    if path in ("/api/trips/route", "/api/trips/lookup"):
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        tr = _sibling("trip_route")
+        trip_id, to = str(body.get("id") or "")[:60], str(body.get("to") or "").strip()[:200]
+        office, home = str(body.get("office") or "").strip()[:120], str(body.get("home") or "").strip()[:120]
+        out_, in_ = bool(body.get("direct_out")), bool(body.get("direct_in"))
+        if path == "/api/trips/lookup":
+            if not tr.split_stops(to):
+                ctx.json_response(handler, {"ok": False, "error": "출장지를 적어 주세요"})
+                return True
+            pts = tr.plan_points(to, office or tr.settings()["origin"], home or tr.settings()["home"], out_, in_)
+            ctx.json_response(handler, tr.lookup(pts))
+            return True
+        if trip_id and to:
+            _sibling("app_data").set_trip_place(trip_id, to)
+        confirmed = body.get("confirmed") if isinstance(body.get("confirmed"), list) else None
+        ctx.json_response(handler, tr.make(trip_id, to, office, home, str(body.get("date") or "")[:10], out_, in_,
+                                           body.get("km_per_l"), body.get("price_per_l"), bool(body.get("keep_default")), (confirmed or [])[:10] or None,
+                                           fuel_type=str(body.get("fuel") or "")[:10]))
         return True
     if path == "/api/leave/place":
         if not token_ok:
@@ -939,9 +1018,44 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
     if match:
         try:
             ctx.json_response(handler, {"ok": True, "command": finish_command(match.group(1), match.group(2), str(body.get("note") or ""), body.get("filled") if isinstance(body.get("filled"), dict) else None,
-                                                                                     body.get("result") if isinstance(body.get("result"), dict) else None)})
+                                                                                     body.get("result") if isinstance(body.get("result"), dict) else None,
+                                                                                     body.get("submit") if isinstance(body.get("submit"), dict) else None)})
         except (KeyError, ValueError) as exc:
             ctx.json_response(handler, {"ok": False, "error": str(exc)}, 404)
+        return True
+    if path in ("/api/mail/action", "/api/mail/guess"):
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        ma = _sibling("mail_actions")
+        if path == "/api/mail/guess":
+            _, rec = ma.find(str(body.get("id") or ""))
+            ctx.json_response(handler, {"ok": bool(rec), **(ma.view(rec, use_body=True) if rec else {"error": "메일을 찾지 못했습니다"})})
+            return True
+        try:
+            ctx.json_response(handler, ma.apply(body if isinstance(body, dict) else {}, via="hub"))
+        except Exception as exc:
+            ctx.json_response(handler, {"ok": False, "error": str(exc)[:200]})
+        return True
+    if path in ("/api/mails/attachment", "/api/mails/attachments/known"):
+        att = _sibling("mail_attach")
+        data = body if isinstance(body, dict) else {}
+        try:
+            if path.endswith("/known"):
+                ctx.json_response(handler, att.known(str(data.get("subject") or ""), str(data.get("sender") or ""), [str(n) for n in data.get("names") or []][:50]))
+            else:
+                ctx.json_response(handler, att.save(data))
+        except Exception as exc:
+            ctx.json_response(handler, {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}, 500)
+        return True
+    if path == "/api/mail/attach-open":
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        try:
+            ctx.json_response(handler, _sibling("mail_attach").open_file(str((body or {}).get("id") or "")))
+        except OSError as exc:
+            ctx.json_response(handler, {"ok": False, "error": str(exc)[:160]})
         return True
     if path == "/api/mails/body":
         try:
@@ -1038,6 +1152,9 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
             return True
         ctx.json_response(handler, _portal_module().send_login_link())
         return True
+    if path == "/api/gw/login-needed":
+        ctx.json_response(handler, gw_login_needed(bool(body.get("filled")) if isinstance(body, dict) else False))
+        return True
     if path == "/api/gw/docs":
         docs = body.get("docs") if isinstance(body.get("docs"), list) else []
         ctx.json_response(handler, save_gw_docs(str(body.get("source") or ""), docs))
@@ -1059,6 +1176,22 @@ def render_weekly_html() -> str:
 
 
 AUTHOR_LABELS = {"me": "직접 작성", "claude": "Claude 작성", "together": "함께 작성"}
+
+
+def render_prep_doc(item_id: str, index: int) -> str | None:
+    """준비함의 개발 산출물 Markdown 을 승인 전에 문서 모양(그림 포함)으로 본다."""
+    prep = _sibling("prep_work")
+    item = prep.get(item_id)
+    files = (item or {}).get("files") or []
+    if not item or not str(item.get("kind", "")).startswith("dev_") or not 0 <= index < len(files):
+        return None
+    folder = prep.item_dir(item).resolve()
+    path = (folder / files[index]["path"]).resolve()
+    if path.suffix.lower() != ".md" or folder not in path.parents or not path.is_file():
+        return None
+    title = files[index].get("title") or path.stem
+    meta = f"승인 전 미리보기 · {item.get('label') or ''} · {item.get('status') or ''}"
+    return _sibling("doc_html").render_doc(title, path.read_text(encoding="utf-8", errors="replace"), meta, folder)
 
 
 def render_doc_html(kind: str, ident: str, version: str = "") -> str | None:

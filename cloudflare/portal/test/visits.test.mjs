@@ -92,7 +92,8 @@ check("confirmed prompt shows address and map", visitPrompt(known).text.includes
 
 const tg = (body) => worker.fetch(new Request("https://x/tg/webhook", { method: "POST", headers: { "x-telegram-bot-api-secret-token": "w", "content-type": "application/json" }, body: JSON.stringify(body) }), env2);
 let mark = calls.length;
-await tg({ message: { chat: { id: 42 }, text: "일정: 12/17 10:00 거래처" } });
+const soon = new Date(Date.now() + 9 * 3600 * 1000 + 3 * 86400 * 1000);
+await tg({ message: { chat: { id: 42 }, text: `일정: ${soon.getUTCMonth() + 1}/${soon.getUTCDate()} 10:00 거래처` } });
 const sentPrompt = calls.slice(mark).find((c) => c.url.includes("sendMessage"));
 check("telegram registration sends candidate buttons", sentPrompt && sentPrompt.body.reply_markup && sentPrompt.body.reply_markup.inline_keyboard[0][0].callback_data.startsWith("v:"), JSON.stringify(sentPrompt && sentPrompt.body));
 const target = await findVisit(env2, "", now);

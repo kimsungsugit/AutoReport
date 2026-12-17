@@ -40,7 +40,7 @@ def test_rules_answer_without_gemini(chat_env):
 
 
 def test_attendance_card_then_confirm_queues_command(chat_env):
-    out = hub_chat.respond("2099-01-05 오후 반차 사유 병원")
+    out = hub_chat.respond("2099-01-05 오후 반차 사유 병원 채워만 줘")
     assert out["cards"] and out["cards"][0]["button"] == "근태신청서 채우기"
     card_id = out["cards"][0]["id"]
     result = hub_chat.confirm(card_id, ctx=None)
@@ -162,9 +162,11 @@ def test_phone_reply_reads_only(monkeypatch):
     monkeypatch.setattr(hub_chat, "act_groupware", lambda raw: called.append(raw) or {"command_id": "x"})
     monkeypatch.setattr(hub_chat, "card_attendance", lambda text: called.append(text) or {"card": {"title": "t"}})
     monkeypatch.setattr(hub_chat, "act_meetings", lambda: called.append("m") or {})
-    for text in ("안 읽은 메일 요약해줘", "내일 반차 신청", "회의 녹음 정리해줘", "APPL-1 마감 12/20으로 바꿔줘"):
+    for text in ("안 읽은 메일 요약해줘", "회의 녹음 정리해줘", "APPL-1 마감 12/20으로 바꿔줘"):
         assert "PC 킴스 허브" in hub_chat.phone_reply(text)["text"]
     assert called == []
+    monkeypatch.setattr(hub_chat, "submit_request_reply", lambda intent, via="hub": called.append((intent["kind"], via)) or "승인 요청")
+    assert hub_chat.phone_reply("내일 반차 신청")["text"] == "승인 요청" and called[-1][1] == "phone"
     monkeypatch.setattr(hub_chat, "rule_reply", lambda text: None)
     assert "알아듣지 못했습니다" in hub_chat.phone_reply("날씨 어때")["text"]
 
@@ -223,7 +225,7 @@ def test_visit_rules_show_candidates_and_confirm(chat_env, monkeypatch):
     assert "주소 확인 필요" in hub_chat.respond("방문 일정")["text"]
     assert "취소했습니다" in hub_chat.respond("일정 취소 abcd")["text"] and calls[-1] == ("cancel", {"code": "abcd"})
     assert "kakao/start" in hub_chat.respond("카카오 캘린더 연결")["text"]
-    assert "12/15~17" not in str(calls) and hub_chat.respond("12/15 부산 출장")["cards"][0]["button"] == "근태신청서 채우기"
+    assert "12/15~17" not in str(calls) and hub_chat.respond("12/15 부산 출장 채워만 줘")["cards"][0]["button"] == "근태신청서 채우기"
 
 
 def test_visit_gemini_tool_returns_candidate_cards(chat_env, monkeypatch):

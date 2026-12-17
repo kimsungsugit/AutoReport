@@ -804,6 +804,116 @@ export async function travelMinutes(env, origin, dest, now = new Date()) {
   return { minutes: Math.round((km / 35) * 60), km: Math.round(km * 10) / 10, live: false, rough: true };
 }
 
+// 출장 경로(PC 가 유류비 캡처를 만든다): 들르는 곳들을 찾아 구간마다 차 경로·주요 도로와 선을 돌려준다. 좌표는 저장하지 않는다.
+export function thinPath(points, max = 600) {
+  if (points.length <= max) return points;
+  const step = (points.length - 1) / (max - 1);
+  return Array.from({ length: max }, (_, i) => points[Math.round(i * step)]);
+}
+
+// 구간의 도로 이름들(순서대로, km)에서 지나가는 주요 도로만 고른다: 같은 이름은 합치고, 짧은 길은 빼고, 최대 6개.
+export function majorRoads(items) {
+  const merged = [];
+  for (const it of items) {
+    const name = String(it.name || "").trim();
+    if (!name || name === "-" || /^(이름\s*없는|unnamed)/i.test(name)) continue;
+    const last = merged[merged.length - 1];
+    if (last && last.name === name) last.km += it.km;
+    else merged.push({ name, km: it.km });
+  }
+  const total = merged.reduce((a, b) => a + b.km, 0);
+  const keep = merged.filter((r) => r.km >= Math.max(1, total * 0.04));
+  const seen = new Set();
+  return keep.filter((r) => (seen.has(r.name) ? false : seen.add(r.name))).slice(0, 6).map((r) => r.name);
+}
+
+const STOP_GUIDE_RE = /(IC|JC|TG|나들목|분기점|톨게이트|요금소)$/;
+
+// 들를 곳 이름마다 주소 후보(최대 3)를 돌려준다. PC 가 사람에게 "이 주소가 맞나요?" 를 묻는 데 쓴다.
+export async function tripPlaces(env, queries) {
+  const names = (Array.isArray(queries) ? queries : []).map((x) => clip(String(x || "").trim(), 120)).filter(Boolean).slice(0, 8);
+  const found = await Promise.all(names.map((n) => geocodeCandidates(env, n, 3)));
+  const out = { ok: true, results: names.map((q, i) => ({ query: q, candidates: found[i] })) };
+  if (names.length && found.some((c) => !c.length || c[0].via !== "kakao")) out.kakao = await kakaoLocalProbe(env, names[0]);
+  return out;
+}
+
+// 카카오 장소 검색이 안 될 때 이유(키 없음, 앱에서 카카오맵 사용 꺼짐 등)를 PC 에 알려 준다. 키 값은 돌려주지 않는다.
+export async function kakaoLocalProbe(env, q) {
+  const key = await kakaoKey(env);
+  if (!key) return { ok: false, reason: "no_key" };
+  try {
+    const res = await fetch(`https://dapi.kakao.com/v2/local/search/keyword.json?query=${encodeURIComponent(q)}&size=1`, { headers: { authorization: `KakaoAK ${key}` } });
+    const body = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, count: ((body.documents || []).length), error: clip(String(body.message || body.msg || body.errorType || ""), 160) };
+  } catch (e) {
+    return { ok: false, reason: "fetch", error: clip(String(e && e.message), 120) };
+  }
+}
+
+function givenPlace(x) {
+  if (!x || typeof x !== "object") return null;
+  const lat = Number(x.lat), lon = Number(x.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || lat < 33 || lat > 39 || lon < 124 || lon > 132) return null;
+  return { lat, lon, label: clip(String(x.label || ""), 80), via: clip(String(x.via || "pc"), 10), query: clip(String(x.query || x.label || ""), 120) };
+}
+
+export async function tripRoute(env, from, to, opts = {}) {
+  const raw = (Array.isArray(opts.points) && opts.points.length ? opts.points : [from, to]).slice(0, 8);
+  const places = [];
+  for (const [i, x] of raw.entries()) {
+    const given = givenPlace(x);
+    if (given) { places.push(given); continue; }
+    const name = clip(String((x && typeof x === "object" ? x.query : x) || "").trim(), 120);
+    if (!name) continue;
+    const c = await geocodeCandidates(env, name, 1);
+    if (!c.length) return { ok: false, error: `${i === 0 ? "출발지" : "출장지"} "${name}"를 찾지 못했습니다` };
+    places.push({ ...c[0], query: name });
+  }
+  if (places.length < 2) return { ok: false, error: "출발지와 출장지를 모두 적어 주세요" };
+  const stops = opts.round_trip ? [...places, places[0]] : places;
+  const base = { ok: true, from: places[0], to: places[places.length - 1], places, round_trip: !!opts.round_trip };
+  const key = await kakaoKey(env);
+  if (key) {
+    try {
+      const fmt = (p) => `${p.lon},${p.lat}`;
+      const mid = stops.slice(1, -1);
+      const url = `https://apis-navi.kakaomobility.com/v1/directions?origin=${fmt(stops[0])}&destination=${fmt(stops[stops.length - 1])}`
+        + (mid.length ? `&waypoints=${mid.map(fmt).join("|")}` : "") + "&priority=RECOMMEND&summary=false";
+      const res = mid.length <= 5 ? await fetch(url, { headers: { authorization: `KakaoAK ${key}` } }) : null;
+      const route = res && res.ok ? ((await res.json()).routes || [])[0] : null;
+      if (route && route.result_code === 0) {
+        const pts = [];
+        const legs = (route.sections || []).map((sec, i) => {
+          for (const road of sec.roads || []) {
+            const v = road.vertexes || [];
+            for (let j = 0; j + 1 < v.length; j += 2) pts.push([Math.round(v[j + 1] * 1e5) / 1e5, Math.round(v[j] * 1e5) / 1e5]);
+          }
+          const ics = [...new Set((sec.guides || []).map((g) => String(g.name || "").trim()).filter((n) => STOP_GUIDE_RE.test(n)))].slice(0, 6);
+          return { from: stops[i].query, to: stops[i + 1].query, km: Math.round(sec.distance / 100) / 10, minutes: Math.round(sec.duration / 60),
+            roads: majorRoads((sec.roads || []).map((r) => ({ name: r.name, km: r.distance / 1000 }))), ics };
+        });
+        return { ...base, legs, km: Math.round(route.summary.distance / 100) / 10, minutes: Math.round(route.summary.duration / 60), path: thinPath(pts), via: "kakao" };
+      }
+    } catch {
+      // OSRM 으로 넘어간다
+    }
+  }
+  try {
+    const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${stops.map((p) => `${p.lon},${p.lat}`).join(";")}?overview=full&geometries=geojson&steps=true`, { headers: UA });
+    const route = res.ok ? ((await res.json()).routes || [])[0] : null;
+    if (route) {
+      const pts = ((route.geometry && route.geometry.coordinates) || []).map(([lon, lat]) => [Math.round(lat * 1e5) / 1e5, Math.round(lon * 1e5) / 1e5]);
+      const legs = (route.legs || []).map((leg, i) => ({ from: stops[i].query, to: stops[i + 1].query, km: Math.round(leg.distance / 100) / 10, minutes: Math.round(leg.duration / 60),
+        roads: majorRoads((leg.steps || []).map((st) => ({ name: st.name || st.ref, km: st.distance / 1000 }))), ics: [] }));
+      return { ...base, legs, km: Math.round(route.distance / 100) / 10, minutes: Math.round(route.duration / 60), path: thinPath(pts), via: "osrm" };
+    }
+  } catch {
+    // 경로 없음
+  }
+  return { ok: false, error: "차 경로를 찾지 못했습니다", from: places[0], to: places[places.length - 1] };
+}
+
 function rushFactor(now) {
   const { weekday, minutes } = kstParts(now);
   const weekdayRush = weekday >= 1 && weekday <= 5 && ((minutes >= 420 && minutes <= 570) || (minutes >= 1020 && minutes <= 1170));
@@ -1134,10 +1244,25 @@ export async function saveAnswers(env, answers, now = new Date()) {
   return saved;
 }
 
+const TELEGRAM_DOC_MAX = 20 * 1024 * 1024;
+const DOC_PREFIX = "doc:";
+const DOC_INDEX_KEY = "doc_index";
+const DOC_MAX_CHARS = 1_900_000;
+const DOC_KEY_RE = /^(dev\/[0-9a-f]{12}\/[^/\\]{1,80}\.html|prep\/[0-9a-f]{12}\/doc\/\d{1,2})$/;
+const DOC_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+function docMissingPage() {
+  return '<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>문서 없음</title></head>'
+    + '<body style="font-family:system-ui,sans-serif;padding:24px;line-height:1.6"><h1 style="font-size:18px">아직 폰에 올라오지 않은 문서입니다</h1>'
+    + '<p>PC 킴스 허브가 켜져 있으면 다음 동기화(2분 안)에 올립니다. 잠시 뒤 다시 열어 보세요.</p></body></html>';
+}
+
 export function isTelegramQuestion(text) {
   const t = String(text || "").trim();
   if (!t || /^(메모|할\s*일|todo)\s*[:：]/i.test(t)) return false;
   if (/[?？]\s*$/.test(t) || /^(질문|검색|찾기)\s*[:：]?\s*\S/.test(t)) return true;
+  if (/^\d{1,2}\s*번\s*(?:파일\s*)?(?:을|를)?\s*(?:보내|열어|전송)/.test(t)) return true;
+  if (/(파일|첨부|문서|자료|도면|견적서|보고서|사양서|엑셀|pdf|ppt|hwp|xlsx|docx|zip)/i.test(t) && /(찾아\s*(줘|봐|주세요)|어디\s*있(?:어|지|나|나요|어요)?|검색해\s*줘)\s*[?？.]?$/.test(t)) return true;
   return t.length <= 25 && /(오늘\s*할\s*일|지연|마감\s*위험|승인\s*대기|연차|결재\s*문서|이번\s*주|이번\s*달|현황)/.test(t);
 }
 
@@ -1148,7 +1273,9 @@ const TELEGRAM_HELP = [
   "- 회의: \"내일 오후 2시 주간 회의\", \"회의: 12/15 14:00 설계 리뷰 (90분)\" → 시작 시각에 폰 '회의 녹음' 앱이 녹음할지 묻고, 녹음은 회의록으로",
   "- 주소: 정확한 주소, 또는 📎 → 위치 → 방금 일정의 주소 고치기",
   "- /일정 → 예정 목록, 일정 취소 abcd",
+  "- 메일 요약 (또는 /메일) → 먼저 볼 메일과 번호 버튼: 📅 일정 등록 · ✉️ 회신 초안(+자료) · 🧩 새 개발. 회신이 필요해 보이는 새 메일은 먼저 물어봅니다",
   "- 끝에 ? 를 붙인 질문 → PC가 2분 안에 답 (예: 오늘 할 일?, GreencoreMaster 이번 주 어때?)",
+  "- 파일: \"EOL 사양서 파일 찾아줘\" → 번호 목록 → \"1번 보내줘\" (메일 첨부·PC 파일을 여기로, 20MB까지)",
   "- 음성 메시지 → PC가 받아 적어 일정·할 일·메모로 (예: \"내일 오후 2시 그린코어 방문\", \"할 일 견적서 보내기\")",
   "- 그 밖의 글 → 오늘 활동 메모",
   "- /status 승인 대기·지연, /link 포털 링크, /카카오 카카오톡 캘린더 연결",
@@ -1207,6 +1334,12 @@ async function handlePcVisit(request, env) {
     }
     case "cancel":
       return json({ ok: await cancelVisit(env, body.code) });
+    case "places":
+      return json(await tripPlaces(env, body.queries));
+    case "route": {
+      const res = await tripRoute(env, clip(body.from, 120), clip(body.to, 120), { points: Array.isArray(body.points) ? body.points : null, round_trip: !!body.round_trip });
+      return json(res, res.ok ? 200 : 404);
+    }
     case "kakao": {
       const status = await kakaoStatus(env);
       return json({ ok: true, status, link: status.key ? await kakaoLoginLink(env, origin) : "", guide: kakaoSetupGuide(origin) });
@@ -1275,8 +1408,9 @@ async function handlePcSync(request, env) {
   const appSaved = body.app ? await saveAppSnapshot(env, body.app) : false;
   const prepDecisions = await takePrepDecisions(env);
   const devRequests = await takeDevRequests(env);
+  const mailActions = await takeMailActions(env);
   return json({ ok: true, inserted, decisions: decisions.results || [], questions: await pendingQuestions(env), ...forPc, app_saved: appSaved, prep_decisions: prepDecisions,
-    dev_requests: devRequests,
+    dev_requests: devRequests, mail_actions: mailActions,
     telegram: Boolean(env.TELEGRAM_BOT_TOKEN && (await telegramChatId(env))) });
 }
 
@@ -1392,6 +1526,10 @@ async function handleTelegramWebhook(request, env) {
       }
       return new Response("ok");
     }
+    if (/^\/?메일(?:\s*요약)?\s*[?？]?$/.test(text)) {
+      await send(await mailDigest(env));
+      return new Response("ok");
+    }
     if (/^\/?(?:help|도움말|start)$/i.test(text)) {
       await send({ text: TELEGRAM_HELP });
       return new Response("ok");
@@ -1438,6 +1576,18 @@ async function handleTelegramWebhook(request, env) {
       if (v) {
         const prompt = visitPrompt(v);
         await telegramCall(env, "editMessageText", { chat_id: chatId, message_id: query.message.message_id, text: prompt.text, reply_markup: { inline_keyboard: prompt.keyboard } });
+      }
+    }
+    const mailPick = MAIL_BUTTON_RE.exec(String(query.data || ""));
+    if (mailPick) answer = await mailCallback(env, chatId, query, mailPick[1], mailPick[2]);
+    const prepPick = PREP_BUTTON_RE.exec(String(query.data || ""));
+    if (prepPick) {
+      const action = prepPick[2] === "a" ? "approve" : "dismiss";
+      const res = await appPrepDecide(env, { id: prepPick[1], action });
+      answer = res.ok ? (action === "approve" ? "승인했습니다. PC가 2분 안에 처리합니다." : "필요 없음으로 넘겼습니다.") : res.error;
+      if (res.ok) {
+        await telegramCall(env, "editMessageText", { chat_id: chatId, message_id: query.message.message_id,
+          text: clip(`${String(query.message.text || "").trim()}\n\n${action === "approve" ? "✅ 승인함 (텔레그램) · PC가 처리하는 중" : "🚫 필요 없음 (텔레그램)"}`, 4000) });
       }
     }
     if (match) {
@@ -1510,6 +1660,143 @@ function appVisit(v) {
 }
 
 const PREP_DECISIONS_KEY = "prep_decisions";
+const PREP_BUTTON_RE = /^p:([0-9a-f]{12}):([ad])$/;
+const MAIL_ACTIONS_KEY = "mail_actions";
+const MAIL_BUTTON_RE = /^m:([0-9a-f]{12}):(r[01]|q[0-3][01]|x|e|E|d|D|c)$/;
+const SEND_BUTTON_RE = /^(?:p:[0-9a-f]{12}:[ad]|m:[0-9a-f]{12}:(?:r[01]|x|e|d))$/;
+const MAIL_STYLE = ["알아서", "확인·수락", "일정 조율", "자료 요청"];
+const MAIL_AUTO_FROM = /(no-?reply|donotreply|mailer|발신전용|newsletter|webmaster|알림)/i;
+const MAIL_AUTO_SUBJ = /(^\s*[\[(]\s*광고\s*[\])]|스팸\s*관리|뉴스레터|웹진|webzine|수신\s*거부|근태\s*알림|발신\s*전용)/i;
+
+async function snapshotMail(env, id) {
+  const saved = await getState(env, APP_KEY);
+  return ((saved && saved.app && saved.app.mails) || []).find((m) => m.id === id) || null;
+}
+
+function mailClean(value, n) {
+  return String(value || "").replace(/[,，\n]+/g, " ").replace(/\s+/g, " ").trim().slice(0, n);
+}
+
+export function mailEventText(g) {
+  const [, mo, d] = String(g.date || "").split("-").map(Number);
+  const minutes = Math.max(10, Math.min(Number(g.minutes) || 60, 600));
+  const place = mailClean(g.place, 60);
+  return `회의: ${mo}/${d} ${g.time} ${mailClean(g.title, 50) || "메일 일정"}${place ? `, ${place}` : ""} (${minutes}분)`;
+}
+
+function mailDay(g) {
+  const [y, mo, d] = String(g.date || "").split("-").map(Number);
+  return `${mo}/${d}(${"일월화수목금토"[new Date(Date.UTC(y, mo - 1, d)).getUTCDay()]})`;
+}
+
+export function mailDevName(subject) {
+  const s = String(subject || "").replace(/^\s*((re|fw|fwd|회신|답장|전달)\s*[:：]\s*|\[[^\]]{1,24}\]\s*)+/gi, "").replace(/[\\/:*?"<>|]/g, " ");
+  return s.replace(/\s+/g, " ").trim().slice(0, 40) || "메일 개발";
+}
+
+export async function mailAction(env, body, via = "phone", now = new Date()) {
+  const id = clip(body && body.id, 12);
+  const action = String((body && body.action) || "");
+  if (!/^[0-9a-f]{12}$/.test(id) || !["reply", "dev", "event", "skip"].includes(action)) return { ok: false, error: "잘못된 요청입니다" };
+  const mail = await snapshotMail(env, id);
+  if (!mail) return { ok: false, error: "메일을 찾지 못했습니다. PC와 동기화된 뒤 다시 해 주세요." };
+  if (action === "event") {
+    const g = { date: String(body.date || ""), time: String(body.time || ""), title: body.title || (mail.guess && mail.guess.title) || mail.subject, place: body.place || "", minutes: body.minutes || 60 };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(g.date) || !/^\d{2}:\d{2}$/.test(g.time)) return { ok: false, error: "날짜와 시간을 넣어 주세요" };
+    const v = await addVisit(env, mailEventText(g), now);
+    if (!v) return { ok: false, error: "일정을 넣지 못했습니다" };
+    return { ok: true, visit: v, message: `일정을 넣었습니다: ${kstLabel(new Date(v.start))} ${v.name}. 시작 전에 알려 드립니다.` };
+  }
+  const item = { id, action, via: via === "telegram" ? "telegram" : "phone", at: now.toISOString() };
+  if (action === "reply") Object.assign(item, { docs: Boolean(body.docs), style: Math.max(0, Math.min(3, Number(body.style) || 0)), note: clip(String(body.note || ""), 300) });
+  if (action === "dev") item.name = clip(String(body.name || "") || mailDevName(mail.subject), 60);
+  await pushState(env, MAIL_ACTIONS_KEY, item, 30);
+  if (action === "skip") return { ok: true, message: "알겠습니다. 이 메일은 다시 묻지 않습니다." };
+  const what = action === "reply" ? `회신 초안${item.docs ? " + 자료 초안" : ""}` : `새 개발 "${item.name}"`;
+  return { ok: true, message: `${what}을 PC에 넘겼습니다. 다음 동기화(2분 안)에 처리하고 알려 드립니다.` };
+}
+
+export async function takeMailActions(env) {
+  const list = (await getState(env, MAIL_ACTIONS_KEY)) || [];
+  if (list.length) await setState(env, MAIL_ACTIONS_KEY, []);
+  return list;
+}
+
+export async function mailDigest(env, now = new Date()) {
+  const saved = await getState(env, APP_KEY);
+  const mails = ((saved && saved.app && saved.app.mails) || []).filter((m) => m.box !== "SENT" && !MAIL_AUTO_FROM.test(`${m.email || ""} ${m.from || ""}`) && !MAIL_AUTO_SUBJ.test(m.subject || ""));
+  if (!mails.length) return { text: "PC에서 받은 메일 기록이 아직 없습니다. PC가 켜져 있고 메일 확장이 메일 탭을 보고 있는지 확인해 주세요." };
+  const since = new Date(now.getTime() + 9 * 3600 * 1000 - 2 * 86400000).toISOString().slice(0, 10);
+  const open = (m) => (m.reply || []).length && !m.answer;
+  const pick = mails.filter((m) => !m.seen || String(m.date || "").slice(0, 10) >= since || open(m))
+    .sort((a, b) => (open(b) ? 1 : 0) - (open(a) ? 1 : 0) || (a.seen ? 1 : 0) - (b.seen ? 1 : 0) || String(b.date).localeCompare(String(a.date)));
+  const top = pick.slice(0, 6);
+  const lines = [`메일 요약 (안 읽음·최근 2일) — ${pick.length}통, 안 읽음 ${pick.filter((m) => !m.seen).length}, 회신 필요해 보임 ${pick.filter(open).length}`, ""];
+  top.forEach((m, i) => lines.push(`${i + 1}. ${m.from || m.email} · ${clip(m.subject, 60)}${open(m) ? ` — 회신 필요(${m.reply.join("·")})` : ""}${m.seen ? "" : " · 안 읽음"}`));
+  if (pick.length > top.length) lines.push(`외 ${pick.length - top.length}통은 킴스 허브 메일 화면에서 보세요.`);
+  lines.push("", "번호 버튼으로 이 메일로 할 일을 고르세요: 📅 일정 등록 · ✉️ 회신 초안 · 🧩 새 개발");
+  return { text: lines.join("\n"), keyboard: top.map((m, i) => [
+    { text: `${i + 1}. 📅 일정`, callback_data: `m:${m.id}:e` }, { text: `${i + 1}. ✉️ 회신`, callback_data: `m:${m.id}:r0` }, { text: `${i + 1}. 🧩 개발`, callback_data: `m:${m.id}:d` }]) };
+}
+
+async function mailCallback(env, chatId, query, mid, code) {
+  const mail = await snapshotMail(env, mid);
+  const head = mail ? `${mail.from || mail.email} · ${mail.subject}` : "메일";
+  const edit = (text, keyboard) => telegramCall(env, "editMessageText", { chat_id: chatId, message_id: query.message.message_id, text: clip(text, 4000), ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}) });
+  if (code === "c") {
+    await edit(`${head}\n\n취소했습니다.`);
+    return "취소했습니다";
+  }
+  if (!mail) return "메일을 찾지 못했습니다. PC와 동기화된 뒤(2분 안) 다시 눌러 주세요.";
+  if (code === "r0" || code === "r1") {
+    const d = code[1];
+    await edit(`${head}\n\n어떤 회신인가요?${d === "1" ? "\n(회신에 필요할 것 같은 자료 초안도 같이 만듭니다)" : ""}`, [
+      MAIL_STYLE.map((s, i) => ({ text: s, callback_data: `m:${mid}:q${i}${d}` })),
+      [{ text: d === "1" ? "자료 초안 빼기" : "📎 자료 초안도 같이", callback_data: `m:${mid}:r${d === "1" ? 0 : 1}` }, { text: "취소", callback_data: `m:${mid}:c` }]]);
+    return "어떤 회신인지 골라 주세요";
+  }
+  if (code[0] === "q") {
+    const res = await mailAction(env, { id: mid, action: "reply", style: Number(code[1]), docs: code[2] === "1" }, "telegram");
+    if (res.ok) await edit(`${head}\n\n✅ 회신 초안${code[2] === "1" ? " + 자료 초안" : ""} 맡김 (${MAIL_STYLE[Number(code[1])]}). Claude가 PC에 저장된 본문으로 쓰면 승인 대기로 알려 드립니다. 메일은 보내지 않습니다.`);
+    return res.ok ? "맡겼습니다" : res.error;
+  }
+  if (code === "x") {
+    const res = await mailAction(env, { id: mid, action: "skip" }, "telegram");
+    if (res.ok) await edit(`${head}\n\n괜찮아요 — 이 메일은 다시 묻지 않습니다.`);
+    return res.ok ? "알겠습니다" : res.error;
+  }
+  if (code === "e") {
+    const g = mail.guess || {};
+    if (g.date && g.time) {
+      await edit(`${head}\n\n이 일정으로 넣을까요?\n${mailDay(g)} ${g.time} · ${g.title}${g.place ? ` · ${g.place}` : ""}`,
+        [[{ text: "넣기", callback_data: `m:${mid}:E` }, { text: "취소", callback_data: `m:${mid}:c` }]]);
+      return "일정을 확인해 주세요";
+    }
+    const day = g.date ? mailDay(g).replace(/\(.\)/, "") : "12/18";
+    await telegramCall(env, "sendMessage", { chat_id: chatId, text: `${head}\n\n메일에서 ${g.date ? "시간" : "날짜와 시간"}을 찾지 못했습니다. "회의: ${day} 14:00 ${mailClean(g.title || mailDevName(mail.subject), 30)}, 장소" 처럼 보내 주시면 넣습니다.` });
+    return g.date ? "시간을 찾지 못했습니다" : "날짜를 찾지 못했습니다";
+  }
+  if (code === "E") {
+    const res = await mailAction(env, { id: mid, action: "event", ...(mail.guess || {}) }, "telegram");
+    if (res.ok) {
+      await edit(`${head}\n\n✅ ${res.message}`);
+      const prompt = visitPrompt(res.visit);
+      if (prompt.keyboard && prompt.keyboard.length) await telegramCall(env, "sendMessage", { chat_id: chatId, text: prompt.text, reply_markup: { inline_keyboard: prompt.keyboard } });
+    }
+    return res.ok ? "일정을 넣었습니다" : res.error;
+  }
+  if (code === "d") {
+    await edit(`${head}\n\n새 개발 "${mailDevName(mail.subject)}"을 만들까요?\n메일 본문(PC에 저장된 것)이 요구사항이 되고, Claude가 요구사항 분석서부터 준비해 승인 대기로 알려 드립니다. 이름을 바꾸려면 킴스 허브 메일 화면에서 만드세요.`,
+      [[{ text: "만들기", callback_data: `m:${mid}:D` }, { text: "취소", callback_data: `m:${mid}:c` }]]);
+    return "개발 이름을 확인해 주세요";
+  }
+  if (code === "D") {
+    const res = await mailAction(env, { id: mid, action: "dev" }, "telegram");
+    if (res.ok) await edit(`${head}\n\n✅ ${res.message}`);
+    return res.ok ? "맡겼습니다" : res.error;
+  }
+  return "알 수 없는 버튼입니다";
+}
 const PREP_MARKS_KEY = "prep_marks";
 const PREP_ACTIONS = { approve: "최종 완료 승인", redo: "다시 준비", dismiss: "필요 없음" };
 
@@ -1531,6 +1818,13 @@ export async function appPrepDecide(env, body, now = new Date()) {
 const DEV_REQUESTS_KEY = "dev_requests";
 
 export async function appDevRequest(env, body, kind, now = new Date()) {
+  if (kind === "stage") {
+    const id = clip(body && body.id, 12);
+    const stage = String((body && body.stage) || "");
+    if (!/^[0-9a-f]{12}$/.test(id) || !["design", "manual", "slides"].includes(stage)) return { ok: false, error: "다시 만들 수 있는 단계가 아닙니다" };
+    await pushState(env, DEV_REQUESTS_KEY, { type: "stage", id, stage, at: now.toISOString() }, 20);
+    return { ok: true, message: "다시 만들기를 PC에 넘겼습니다. 다음 동기화(2분 안)에 Claude에게 맡깁니다." };
+  }
   if (kind === "change") {
     const id = clip(body && body.id, 12);
     const text = clip(String((body && body.text) || "").trim(), 4000);
@@ -1661,8 +1955,54 @@ async function route(request, env) {
       if (!env.TELEGRAM_BOT_TOKEN || !chatId) return json({ ok: false, error: "텔레그램이 연결되지 않았습니다" });
       const text = clip(String(body.text || "").trim(), 3900);
       if (!text) return json({ ok: false, error: "text" }, 400);
-      const res = await telegramCall(env, "sendMessage", { chat_id: chatId, text });
+      const buttons = (Array.isArray(body.buttons) ? body.buttons : []).slice(0, 3)
+        .filter((b) => b && SEND_BUTTON_RE.test(String(b.data || "")))
+        .map((b) => ({ text: clip(String(b.text || "").trim(), 30) || "승인", callback_data: String(b.data) }));
+      const payload = { chat_id: chatId, text };
+      if (buttons.length) payload.reply_markup = { inline_keyboard: [buttons, [{ text: "킴스 허브 열기", url: await loginLink(env, url.origin) }]] };
+      const res = await telegramCall(env, "sendMessage", payload);
       return json({ ok: Boolean(res && res.ok) });
+    }
+    if (path === "/api/pc/doc") {
+      const body = (await readJson(request)) || {};
+      if (Array.isArray(body.keep)) {
+        const keep = body.keep.map(String).filter((k) => DOC_KEY_RE.test(k)).slice(0, 400);
+        const had = (await getState(env, DOC_INDEX_KEY)) || [];
+        for (const k of had) if (!keep.includes(k)) await env.DB.prepare("DELETE FROM state WHERE k = ?").bind(DOC_PREFIX + k).run();
+        await setState(env, DOC_INDEX_KEY, keep.filter((k) => had.includes(k)));
+        return json({ ok: true, removed: had.filter((k) => !keep.includes(k)).length });
+      }
+      const key = String(body.key || "");
+      const page = String(body.html || "");
+      if (!DOC_KEY_RE.test(key) || !page) return json({ ok: false, error: "key/html" }, 400);
+      if (page.length > DOC_MAX_CHARS) return json({ ok: false, error: "문서가 너무 큽니다" }, 413);
+      await setState(env, DOC_PREFIX + key, { html: page, at: isoNow() });
+      const index = (await getState(env, DOC_INDEX_KEY)) || [];
+      if (!index.includes(key)) await setState(env, DOC_INDEX_KEY, [...index, key].slice(-400));
+      return json({ ok: true });
+    }
+    if (path === "/api/pc/telegram/document") {
+      const body = (await readJson(request)) || {};
+      const chatId = await telegramChatId(env);
+      if (!env.TELEGRAM_BOT_TOKEN || !chatId) return json({ ok: false, error: "텔레그램이 연결되지 않았습니다" });
+      const name = clip(String(body.name || "").replace(/[\\/\r\n"]+/g, " ").trim(), 120) || "file";
+      let bytes;
+      try {
+        bytes = Uint8Array.from(atob(String(body.b64 || "")), (c) => c.charCodeAt(0));
+      } catch {
+        return json({ ok: false, error: "파일 내용을 읽지 못했습니다" }, 400);
+      }
+      if (!bytes.length) return json({ ok: false, error: "빈 파일입니다" }, 400);
+      if (bytes.length > TELEGRAM_DOC_MAX) return json({ ok: false, error: "20MB 보다 큽니다" }, 413);
+      const form = new FormData();
+      form.append("chat_id", String(chatId));
+      form.append("document", new Blob([bytes]), name);
+      const caption = clip(String(body.caption || "").trim(), 900);
+      if (caption) form.append("caption", caption);
+      const res = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendDocument`, { method: "POST", body: form });
+      let out = {};
+      try { out = await res.json(); } catch { out = { ok: false, description: `HTTP ${res.status}` }; }
+      return json({ ok: Boolean(out && out.ok), error: out && out.ok ? "" : clip(String((out && out.description) || "텔레그램 오류"), 160) });
     }
     if (path === "/api/pc/send-link") return handleSendLink(request, env);
     return json({ ok: false, error: "not found" }, 404);
@@ -1693,6 +2033,16 @@ async function route(request, env) {
     return new Response(null, { status: 303, headers: { location: "/", "set-cookie": await sessionHeader(env), ...SECURITY_HEADERS } });
   }
 
+  const docPath = /^\/hub\/(dev\/[0-9a-f]{12}\/[^/]{1,240}|prep\/[0-9a-f]{12}\/doc\/\d{1,2})$/.exec(path);
+  if (docPath && method === "GET") {
+    if (!(await isHuman(request, env))) return html(loginNeededPage(), 401);
+    let key = docPath[1];
+    try { key = decodeURIComponent(key); } catch { return html("<p>잘못된 주소입니다</p>", 400); }
+    const doc = DOC_KEY_RE.test(key) ? await getState(env, DOC_PREFIX + key) : null;
+    if (!doc || !doc.html) return html(docMissingPage(), 404);
+    return new Response(doc.html, { status: 200, headers: { "content-type": "text/html; charset=utf-8", ...SECURITY_HEADERS, "content-security-policy": DOC_CSP } });
+  }
+
   if ((path === "/" || path === "/classic") && method === "GET") {
     if (!(await isHuman(request, env))) return html(loginNeededPage(), 401);
     const page = path === "/" ? APP_HTML.replace("</head>", `  ${HEAD_LINKS}\n</head>`) : portalPage();
@@ -1704,13 +2054,14 @@ async function route(request, env) {
     return json(await appSnapshot(env));
   }
 
-  if (["/api/app/chat", "/api/app/visit-pick", "/api/app/prep-decide", "/api/app/dev-new", "/api/app/dev-change"].includes(path) && method === "POST") {
+  if (["/api/app/chat", "/api/app/visit-pick", "/api/app/prep-decide", "/api/app/dev-new", "/api/app/dev-change", "/api/app/dev-stage", "/api/app/mail-action"].includes(path) && method === "POST") {
     if (!sameOrigin(request) || !(await isHuman(request, env))) return json({ ok: false, error: "unauthorized" }, 401);
     const body = (await readJson(request)) || {};
     const res = path === "/api/app/chat" ? await appChat(env, body.message)
+      : path === "/api/app/mail-action" ? await mailAction(env, body, "phone")
       : path === "/api/app/visit-pick" ? await appVisitPick(env, body)
       : path === "/api/app/prep-decide" ? await appPrepDecide(env, body)
-      : await appDevRequest(env, body, path === "/api/app/dev-change" ? "change" : "new");
+      : await appDevRequest(env, body, path === "/api/app/dev-change" ? "change" : path === "/api/app/dev-stage" ? "stage" : "new");
     return json(res, res.ok ? 200 : 400);
   }
 

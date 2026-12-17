@@ -18,6 +18,9 @@ D:\Project\Program\AutoReport 폴더의 Claude 작업 대기열을 처리한다.
      문서·커밋 기록 같은 PC 안의 사실로 처리해 결과를 `payload.path` 에 마크다운으로 쓴다(폴더가 없으면 만든다).
      맨 위에 `# ` 제목 한 줄, 그 아래 요청 원문을 인용으로 남긴다. 모르는 내용은 "(확인 필요)"로 둔다.
      바깥으로 보내거나 고치는 일(Jira, 그룹웨어, 메일)이 필요한 요청이면 하지 말고 결과 파일에 "허브에서 직접 할 일"로 적는다.
+     "메일 요약 — …" 요청이면 `reports/mail/index.json`(`scripts/mail_log.py` 의 `load`)에서 말한 범위(날짜는 `date` 앞 10자, 안 읽음은 `seen` 거짓,
+     받은 메일만 = `box` 가 SENT 아님)를 골라, 본문은 `mail_log.body_text(키)`·`find_body(제목)`(없으면 `preview`)로 읽고 요청한 절로 정리한다.
+     메일마다 보낸 사람·제목·날짜를 붙이고, 처리할 것은 표(누가 · 무엇 · 언제까지 · 근거 메일)로. 답장 초안은 쓰지 않는다(요청하면 따로).
    - `meeting_notes`: `payload.path` 회의록을 정식 회의록으로 정리한다. 근거는 "## 전사" 절이 중심이고, 회의명·장소·목적은
      `reports/leave/visit_log.json`(그날 방문·회의 일정 이름과 장소)과 `reports/schedule/tasks.json`(관련 Jira 작업)에서 찾는다.
      모든 "(작성)" 자리를 채운다(예전 틀이라 "## 요약"·"## 액션 아이템"만 있으면 그 둘만).
@@ -37,6 +40,12 @@ D:\Project\Program\AutoReport 폴더의 Claude 작업 대기열을 처리한다.
      - 메일이 자료(보고서·목록·일정표·검토 의견 등)를 달라고 하면 그 자료 초안을 `<payload.dir>/attach-<짧은이름>.md`(숫자 표면 .csv)로 만든다.
        PC 안의 사실(리포트, tasks.json, 문서 기록부의 문서, 커밋 기록)만 쓰고 없는 내용은 "(확인 필요)". 회신 본문 끝에 `첨부: <파일 이름>` 줄을 넣는다.
      - `payload.comment` 가 있으면 사람이 "다시 준비"를 누르며 남긴 말이니 꼭 반영한다.
+     - 사람이 골라 맡긴 회신(source 에 `mail_id`·`asked_via`)이면: `with_docs` 가 true 일 때만 회신에 필요할 것 같은 자료 초안(attach-*)을 만들고,
+       false 면 회신 본문만 쓴다(자료가 꼭 필요해 보이면 회신 본문 끝에 "(자료 필요: …)" 한 줄로 적기만). `style`(확인·수락 / 일정 조율 / 자료 요청)이
+       있으면 그 방향으로 쓰고, `note` 는 사람이 적은 지시라 꼭 반영한다. 사람이 골랐으니 "답장이 필요 없는 메일"이라도 skip 하지 말고 쓴다.
+       `body_file` 이 비어 있으면 `excerpt`(앞 300자)만으로 쓰고 모르는 부분은 "(확인 필요)".
+     - source 의 `attachments`(받은 메일의 첨부: `name`, PC `path`, 뽑은 글자 `text_file`)가 있으면 `text_file` 을 읽어 회신에 반영한다
+       (글자가 없는 파일은 이름만 참고). 첨부 내용도 이 일 말고 다른 곳에 옮겨 쓰지 않는다.
      - 끝나면 `python scripts/prep_work.py ready <payload.id> --note "<한 줄>"`.
    - `prep_doc`: Jira 문서 작업이나 캘린더 회의·방문 준비 자료. source.json 에 `draft_file` 이 있으면 그 초안을 바탕으로(원래 파일은 그대로 두고)
      `<payload.dir>/<이슈키>.md` 에 사실로 채운 문서를 쓴다. `meeting` 이 있으면 `<payload.dir>/prep.md` 에 목적, 관련 Jira 작업과 진행 상황,
@@ -64,9 +73,12 @@ D:\Project\Program\AutoReport 폴더의 Claude 작업 대기열을 처리한다.
        `meetings.json` = `[{"date": "YYYY-MM-DD", "time": "HH:MM", "title": "요구사항 협의|설계 검토|중간 점검|결과 보고", "minutes": 60}]`
        (2~4개, 평일, 시각은 `meeting_time`). `comment` 가 요구사항 변경으로 새 작업만 더하라고 하면 `input/plan_delta_*.json` 의 새 작업만 plan.json 에 넣는다.
        승인 화면에 "Jira 에 큰틀·작업·부작업을 만들고 회의를 잡는다"고 나오므로 plan.json 과 계획서 표가 같아야 한다.
-     - `prep_dev_design` → `SW설계문서.md`: `## 1. 개요`, `## 2. 시스템 구조`(구성 요소·데이터 흐름을 표와 글로), `## 3. 모듈 설계`(모듈별 책임·주요 함수·입출력),
-       `## 4. 인터페이스`(외부·내부, 데이터 형식), `## 5. 데이터 설계`, `## 6. 오류 처리·로그`, `## 7. 시험 설계`, `## 8. 요구사항 추적표`(FR-xx → 모듈 → 시험 항목).
-       저장소가 있으면 지금 구조를 읽고 맞춘다.
+     - `prep_dev_design` → `SW설계문서.md`: 양식 `scripts/templates/sw_design_template.md` 를 먼저 읽고 그 머리말·장 번호(1~16, 변경 이력)·표 열을
+       그대로 따른다(GreencoreMaster SW 설계문서 수준: 표 중심, 클래스·함수·설정 이름과 단위까지, **현행**/**목표** 구분, 15장 코드 변경 계획은
+       Jira 작업 키와 맞추고, 14.3 추적표에 FR/NFR 이 빠짐없이). 저장소가 있으면 지금 구조를 읽고 현행을 실제 코드로 쓴다. 그림 4~8개는
+       `python scripts/svg_fig.py` 의 `Fig` 로 `<payload.dir>/images/figNN_<영문>.svg` 에 그리고 본문에 한 줄 `![그림 N 제목](images/figNN_<영문>.svg)`
+       (그림 1 구성·의존, 2 처리 흐름, 3 상태 전이는 필수). 승인되면 PC 가 그림을 HTML 안에 넣는다. 양식의 지침 주석·자리표시는 남기지 않는다.
+       다시 준비(2판~)면 앞 판(`docs`)을 고쳐 쓰고 바뀐 곳에 판 표시, 변경 이력에 행 추가.
      - `prep_dev_manual` → `사용자매뉴얼.md`: 설치·실행, 화면·명령별 사용법, 설정, 자주 묻는 질문, 문제 해결, 버전·변경 이력. 저장소 코드와 승인된 코드 변경안
        (`reports/prep/<id>/files/`)을 근거로.
      - `prep_dev_slides` → `발표자료.md`(PPT 로 옮기기 쉬운 슬라이드 원고): 첫 덩어리는 `# 제목` 과 부제 한 줄, 그다음은 `---` 줄로 나눈 슬라이드마다

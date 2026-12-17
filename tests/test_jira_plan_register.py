@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import threading
 import urllib.error
 import urllib.request
@@ -392,11 +393,11 @@ def test_cli_register_script_reuses_shared_validation(tmp_path, capsys):
     raw = _plan(); raw["tasks"][0]["end"] = "2026-01-01"
     spec.write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
     proc = subprocess.run([sys.executable, "scripts/register_jira_plan.py", "--spec", str(spec)],
-                          capture_output=True, text=True, encoding="utf-8", cwd="D:/Project/Program/AutoReport")
+                          capture_output=True, text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
     assert proc.returncode != 0 and "시작일이 종료일보다" in (proc.stderr + proc.stdout)
     spec.write_text(json.dumps(_plan(), ensure_ascii=False), encoding="utf-8")
     proc = subprocess.run([sys.executable, "scripts/register_jira_plan.py", "--spec", str(spec)],
-                          capture_output=True, text=True, encoding="utf-8", cwd="D:/Project/Program/AutoReport")
+                          capture_output=True, text=True, encoding="utf-8", cwd=str(Path(__file__).resolve().parent.parent))
     assert proc.returncode == 0 and "합계 4건" in proc.stdout and "dry-run" in proc.stdout
 
 
