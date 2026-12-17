@@ -180,7 +180,55 @@ def tool_approvals() -> dict[str, Any]:
                for c in hub.load_changes() if c.get("status") in ("pending", "failed")]
     mails = [{"id": m.get("id"), "subject": m.get("subject"), "sender": m.get("sender"), "due": m.get("due"),
               "status": m.get("status")} for m in _mod("mail_requests").load() if m.get("status") in ("pending", "review", "failed")]
-    return {"jira_changes": changes, "mail_requests": mails[-10:]}
+    prep = [r for r in tool_prep()["items"] if r.get("status_label") == "승인 대기"]
+    return {"jira_changes": changes, "mail_requests": mails[-10:], "prep": prep}
+
+
+def _plan_rows(preview: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"작업": t.get("summary"), "기간": f"{t.get('start')}~{t.get('end')}", "완료로 등록": bool(t.get("done")),
+             "부작업": [{"이름": s.get("summary"), "기간": f"{s.get('start')}~{s.get('end')}", "완료로 등록": bool(s.get("done"))}
+                      for s in t.get("subs") or []]} for t in preview.get("tasks") or []]
+
+
+def tool_dev(name: str = "") -> dict[str, Any]:
+    """새 개발 프로젝트: 단계, 등록된 Jira, 승인 대기 중인 계획서의 'Jira 에 만들 것'(작업·부작업)."""
+    dev, prep = _mod("dev_flow"), _mod("prep_work")
+    out = []
+    for v in dev.listing():
+        if name and name.replace(" ", "").lower() not in str(v.get("name") or "").replace(" ", "").lower():
+            continue
+        steps = {s["stage"]: s for s in v.get("steps") or []}
+        item = {"name": v.get("name"), "repo": v.get("repo_name"), "now": dev.LABEL.get(v.get("stage"), v.get("stage")),
+                "steps": [f"{s['label']}: {prep.STATUS.get(s.get('status'), '-') if s.get('status') else '-'}" for s in v.get("steps") or []],
+                "epic": v.get("epic_key"), "jira": [{k: j.get(k) for k in ("key", "kind", "summary", "start", "end")} for j in v.get("jira") or []]}
+        pid = (steps.get("plan") or {}).get("prep_id")
+        pi = prep.get(pid) if pid else None
+        if pi and pi.get("status") in ("review", "preparing"):
+            pv = dev.plan_preview(pi) if pi.get("status") == "review" else {}
+            item["plan_pending"] = {"status": prep.STATUS.get(pi.get("status")), "title": pi.get("title"),
+                                    "epic": pv.get("epic_key") or pv.get("epic"), "tasks": _plan_rows(pv),
+                                    "note": "승인하면 이대로 Jira 에 만든다" if pv else "Claude 가 쓰는 중"}
+        out.append(item)
+    return {"projects": out}
+
+
+def tool_prep() -> dict[str, Any]:
+    """준비함(승인 대기·준비 중·최근 완료): 종류·제목·상태·메모. 초안 본문은 넣지 않는다."""
+    rows = []
+    for i in _mod("prep_work").listing():
+        rows.append({k: i.get(k) for k in ("id", "label", "title", "status_label", "due", "note")})
+    return {"items": rows[:25]}
+
+
+def tool_find_files(query: str) -> dict[str, Any]:
+    """PC 파일·문서 기록부·저장된 메일 첨부를 이름으로 찾는다 (내용은 돌려주지 않음)."""
+    files = []
+    q = [w for w in str(query or "").lower().split() if w]
+    for f in _mod("app_data").all_files():
+        title = str(f.get("title") or "").lower()
+        if q and all(w in title for w in q):
+            files.append({k: f.get(k) for k in ("title", "folder", "modified", "source")})
+    return {"files": files[:15], "note": "열기·보내기·AI 요약은 '<이름> 파일 찾아줘' → 'N번 열어줘/보내줘/요약해줘'"}
 
 
 def tool_mails(query: str = "", days: int = 30) -> dict[str, Any]:
@@ -266,7 +314,7 @@ def _fmt_meetings(res: dict[str, Any]) -> str:
                 "끝나면 같은 말을 다시 해 주세요.")
     lines = []
     if res["stage"] == "run":
-        lines.append(f"녹음 {len(state.get('waiting') or [])}개를 받아 적기 시작했습니다. 1시간 녹음에 10~30분쯤 걸리며, 끝나면 문서 목록에 회의록이 올라옵니다.")
+        lines.append(f"녹음 {len(state.get('waiting') or [])}개를 받아 적기 시작했습니다. 1시간 녹음에 10~30분쯤 걸리며, 끝나면 앱 '회의' 탭에 회의록이 올라옵니다.")
     elif state.get("running"):
         lines.append("지금 녹음을 받아 적는 중입니다.")
     else:
@@ -274,6 +322,7 @@ def _fmt_meetings(res: dict[str, Any]) -> str:
     notes = state.get("notes") or []
     if notes:
         lines.append("최근 회의록: " + ", ".join(f"{n['name']}{'' if n['filled'] else '(요약 대기)'}" for n in notes[:5]))
+    lines.append("회의 목록·요약·녹음 듣기는 앱의 '회의' 탭에서 볼 수 있습니다.")
     return "\n".join(lines)
 
 
@@ -619,6 +668,11 @@ TOOLS: dict[str, tuple[str, dict[str, Any], Callable[..., dict[str, Any]]]] = {
                    _p({"query": S, "sources": {"type": "ARRAY", "items": S}}, ["query"]),
                    lambda query, sources=None: _mod("hub_search").search(query, 15, sources or None, for_llm=True)),
     "list_docs": ("문서 기록부의 최근 문서", _p(), tool_docs),
+    "get_dev": ("새 개발 프로젝트 현황: 단계(요구사항→계획서→설계→코드→매뉴얼→발표), 등록된 Jira(큰틀·작업·부작업 키), "
+                "승인 대기 중인 프로그램 계획서가 Jira 에 만들 작업·부작업(이름·기간·완료로 등록). 'Jira 에 뭐가 올라가?' 같은 질문에 쓴다",
+                _p({"name": S}), tool_dev),
+    "list_prep": ("준비함(Claude 가 미리 만든 회신 초안·문서·개발 산출물·근태 상신)의 승인 대기·준비 중 목록", _p(), tool_prep),
+    "find_files": ("PC 파일·문서 기록부·그룹웨어 문서를 이름으로 찾기(내용 없음)", _p({"query": S}, ["query"]), tool_find_files),
     "get_status": ("자동화 상태 (일정 갱신, 캘린더, 폰 포털, Claude 작업, LLM 사용량)", _p(), tool_status),
     "refresh_schedule": ("Jira에서 일정을 다시 가져오기 (읽기만 함)", _p(), lambda: act_refresh()),
     "make_weekly_report": ("이번 주 주간보고 초안 만들기 (PC 파일, Jira 댓글은 승인 대기로)", _p(), lambda: act_weekly()),
@@ -673,10 +727,11 @@ def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
 HELP = ("이런 말을 알아듣습니다.\n"
         "- 근태: \"다음 주 화요일 오후 반차, 사유 병원\", \"12/15~17 부산 출장\"\n"
         "- 찾기: \"검색 MCP\", \"자산 조사 메일 찾아줘\", \"회의록 납기 찾아줘\", \"파일 견적서 찾아줘\" (커밋·메일·Jira·문서·회의록·PC 파일·결재 문서를 한 번에, 걸린 줄까지)\n"
-        "- 파일: \"그린코어 견적 파일 찾아줘\" (메일 첨부·PC 파일을 이름·내용으로) → \"1번 열어줘\" (PC에서 열기)\n"
+        "- 파일: \"그린코어 견적 파일 찾아줘\" (메일 첨부·PC 파일을 이름·내용으로) → \"1번 열어줘\" (PC에서 열기), \"1번 요약해줘\" (Claude AI 요약)\n"
         "- 회의록: \"회의록\" (최근 목록), \"지난 회의에서 납기 뭐라고 했어?\" (찾아서 걸린 줄을 보여 줌)\n"
         "- Claude 에게 맡기기: \"클로드에게: 이번 주 회의록 정리해서 보고서로\"\n"
         "- 조회: \"오늘 할 일\", \"지연된 작업\", \"마감 위험\", \"연차 몇 개 남았어\", \"이번 주 커밋\", \"승인 대기\"\n"
+        "- 개발·Jira 계획: \"지라에 올라갈 EOL 작업이랑 부작업 뭐야\", \"개발 현황\", \"계획서 승인됐어?\"\n"
         "- 실행: \"일정 새로고침\", \"주간보고 만들어\", \"연말 성과 정리 만들어줘\", \"회의 녹음 정리해줘\", \"폰 링크 보내\"\n"
         "- 그룹웨어(메일 확장이 처리): \"안 읽은 메일 요약\", \"김OO에게 보낼 회신 초안 써줘\", \"확장 일정 목록 보여줘\", \"결재 문서 목록\"\n"
         "- 회의 녹음: \"내일 오후 2시 주간 회의\", \"회의: 12/15 14:00 설계 리뷰 (90분)\" → 시작 시각에 폰이 녹음할지 묻고, 녹음은 회의록으로\n"
@@ -736,9 +791,9 @@ def _fmt_report(r: dict[str, Any]) -> str:
 
 
 def _fmt_approvals(a: dict[str, Any]) -> str:
-    if not a["jira_changes"] and not a["mail_requests"]:
+    if not a["jira_changes"] and not a["mail_requests"] and not a.get("prep"):
         return "승인할 항목이 없습니다."
-    lines = []
+    lines = [f"- 준비함 [{r.get('label')}] {r.get('title')}" for r in a.get("prep") or []]
     for c in a["jira_changes"]:
         lines.append(f"- Jira {c['key']} {c['type']}: {c.get('summary') or ''}")
     for m in a["mail_requests"]:
@@ -859,6 +914,46 @@ def content_question_reply(text: str) -> dict[str, Any] | None:
     return {"text": "\n".join(lines)}
 
 
+SUB_RE = re.compile(r"서브\s*작업|서브작업|하위\s*작업|sub\s*-?\s*task", re.I)
+JIRA_PLAN_RE = re.compile(r"(지라|jira).{0,25}(올라갈|올라가|올릴|등록될|등록할|등록되|만들어질|만들\s*거|만들것|생길|생성될|미리\s*보|어떻게\s*(올라|등록|만들|생))|"
+                          r"부작업.{0,12}(뭐|뭔|무엇|목록|알려|보여|구성|구조|어떻게)|(계획서|플랜).{0,12}(작업|부작업|지라|jira)", re.I)
+DEV_RE = re.compile(r"(개발|프로젝트)\s*(현황|진행|상황|단계|어디까지|어때)|(계획서|설계서|설계\s*문서|요구사항\s*분석서).{0,10}(어디|언제|됐|상태|승인)")
+
+
+def _norm(text: str) -> str:
+    return SUB_RE.sub("부작업", text)
+
+
+def dev_reply(text: str) -> str | None:
+    """'지라에 올라갈 EOL 작업이랑 부작업이 뭐야' · '개발 현황' — 새 개발 프로젝트와 계획서 미리보기를 규칙으로 답한다."""
+    data = tool_dev()["projects"]
+    if not data:
+        return None
+    words = [w for w in re.findall(r"[A-Za-z0-9가-힣]{2,}", text) if w.lower() not in ("지라", "jira", "작업", "부작업", "뭐야", "뭐니", "알려줘", "보여줘", "올라갈", "등록될", "개발", "현황", "프로젝트")]
+    pick = [d for d in data if any(w.lower() in str(d.get("name") or "").lower() for w in words)] or data
+    lines = []
+    for d in pick[:3]:
+        lines.append(f"■ {d['name']} — 지금 단계: {d['now']}" + (f" · 큰틀 {d['epic']}" if d.get("epic") else ""))
+        plan = d.get("plan_pending")
+        if plan and plan.get("tasks"):
+            lines.append(f"승인 대기 중인 {plan['title']}: 승인하면 Jira 에" + (f" 큰틀 {plan['epic']} 아래" if plan.get("epic") else "") +
+                         f" 작업 {len(plan['tasks'])}개, 부작업 {sum(len(t['부작업']) for t in plan['tasks'])}개를 만듭니다.")
+            for i, t in enumerate(plan["tasks"], 1):
+                lines.append(f"{i}. {t['작업']} ({t['기간'].replace('2026-', '')})" + (" · 완료로 등록" if t["완료로 등록"] else ""))
+                for sub in t["부작업"]:
+                    lines.append(f"   - {sub['이름']} ({sub['기간'].replace('2026-', '')})")
+        elif plan:
+            lines.append(f"{plan['title']}: {plan['status']} (Claude 가 쓰는 중)")
+        elif d.get("jira"):
+            lines.append("등록된 Jira:")
+            for j in d["jira"][:30]:
+                lines.append(f"- {j.get('key')} [{j.get('kind')}] {j.get('summary')} ({str(j.get('start') or '')[5:]}~{str(j.get('end') or '')[5:]})")
+        else:
+            lines.append("아직 Jira 에 올릴 계획이 없습니다. 계획서가 만들어지면 준비함에 올라옵니다.")
+        lines.append("단계: " + " → ".join(d["steps"]))
+    return "\n".join(lines)
+
+
 def rule_reply(text: str, via: str = "hub") -> dict[str, Any] | None:
     raw = text.strip()
     compact = re.sub(r"\s+", "", raw)
@@ -876,6 +971,11 @@ def rule_reply(text: str, via: str = "hub") -> dict[str, Any] | None:
         res = act_ask_claude(m.group(1).strip())
         return {"text": "Claude 에게 맡겼습니다. 다음 Claude 차례(평일 08:40·12:40·17:40)에 정리해 문서 기록부에 남기고, 끝나면 알려 드립니다."
                 if res.get("queued") else "Claude 에게 맡기지 못했습니다."}
+    normed = _norm(raw)
+    if JIRA_PLAN_RE.search(normed) or DEV_RE.search(normed):
+        answer = dev_reply(normed)
+        if answer:
+            return {"text": answer}
     if re.fullmatch(r"(회의록|회의록\s*(목록|리스트|보여\s*줘|보기))", raw):
         return {"text": meeting_list_reply()}
     m = re.match(r"^(?:검색|찾기)\s*[:：]?\s*(.+)$", raw) or re.match(r"^(.+?)\s*(?:찾아\s*줘|찾아\s*봐|검색해\s*줘|검색)\s*$", raw)
@@ -954,10 +1054,12 @@ def rule_reply(text: str, via: str = "hub") -> dict[str, Any] | None:
 PHONE_HELP = ("폰에서는 조회, 근태 상신 요청, Claude 에게 맡기기가 됩니다. 이렇게 물어보세요.\n"
               "- \"GreencoreMaster 이번 주 어때?\" (프로젝트 이름 + 오늘/이번 주/이번 달)\n"
               "- \"오늘 할 일\", \"지연된 작업\", \"마감 위험\"\n"
+              "- \"지라에 올라갈 EOL 작업이랑 부작업 뭐야\", \"개발 현황\"\n"
+              "- 그 밖의 질문은 Gemini 가 허브 조회 도구로 답합니다(메일 본문·첨부 내용은 보지 않음)\n"
               "- \"승인 대기 뭐 있어?\", \"결재 문서\", \"연차 얼마 남았어?\", \"검색 매뉴얼\", \"방문 일정?\"\n"
               "- \"클로드에게: 오늘 받은 메일 본문까지 정리해줘\" (다음 Claude 차례에 정리해 둠)\n"
               "- \"12월 18일 그린코어로 출장 직퇴, 사유 시료 전달\" (근태 상신 승인 요청 → 승인하면 상신)\n"
-              "- \"EOL 사양서 파일 찾아줘\" → \"1번 보내줘\" (메일 첨부·PC 파일을 텔레그램으로, 20MB까지)\n"
+              "- \"EOL 사양서 파일 찾아줘\" → \"1번 보내줘\" (메일 첨부·PC 파일을 텔레그램으로, 20MB까지), \"1번 요약해줘\"\n"
               "근태 기입, Jira 반영, 메일, 회의록 같은 실행은 PC 킴스 허브에서 해 주세요.")
 PHONE_BLOCK_RE = re.compile(r"(회의.{0,6}(녹음|전사|회의록)|성과\s*정리|새로\s*고침|갱신|링크|만들어|만들기|작성해|써\s*줘|등록|추가|삭제|지워|"
                             r"바꿔|옮겨|변경|신청|올려|상신|승인해|거절해|반영|보내|요약해)")
@@ -1017,6 +1119,11 @@ def phone_reply(message: str) -> dict[str, Any]:
         intent = {}
     if intent.get("action") in ("leave", "trip"):
         return {"text": submit_request_reply(intent, "phone"), "via": "phone"}
+    normed = _norm(text)
+    if JIRA_PLAN_RE.search(normed) or DEV_RE.search(normed):
+        answer = dev_reply(normed)
+        if answer:
+            return {"text": answer, "via": "phone"}
     if PHONE_BLOCK_RE.search(text) or GW_RE.search(text):
         return blocked
     if canonical_visit(text) or VISIT_ADDR_RE.match(text) or VISIT_CANCEL_RE.match(text):
@@ -1028,9 +1135,23 @@ def phone_reply(message: str) -> dict[str, Any]:
         out = rule_reply(text)
     except Exception as exc:
         return {"text": f"답을 만들다 오류가 났습니다: {type(exc).__name__}", "via": "phone"}
-    if out is None or out.get("cards") or out.get("pending"):
+    if out is not None and (out.get("cards") or out.get("pending")):
+        return {"text": "확인 단추를 눌러야 하는 일이라 PC 킴스 허브 챗에서 해 주세요.\n\n" + PHONE_HELP, "via": "phone"}
+    if out is None:
+        # 규칙으로 못 알아들으면 Gemini 가 조회 도구만 골라 답한다 (메일 본문·첨부·회의 전사는 도구가 돌려주지 않음).
+        g = gemini_reply(text, [], tool_names=PHONE_TOOLS, extra=PHONE_LLM_NOTE)
+        if g.get("via") == "gemini" and g.get("text") and not g.get("cards"):
+            _log({"role": "phone", "text": text, "answer": g["text"][:500], "tools": g.get("tools")})
+            return {"text": g["text"], "via": "phone-gemini"}
+        _log({"role": "phone", "text": text, "answer": "알아듣지 못함"})
         return {"text": "알아듣지 못했습니다.\n\n" + PHONE_HELP, "via": "phone"}
     return {"text": out["text"], "via": "phone"}
+
+
+PHONE_TOOLS = ["get_tasks", "get_task", "get_leave", "get_activity_report", "list_approvals", "list_docs", "get_status",
+               "list_visits", "list_gw_docs", "get_dev", "list_prep", "find_files"]
+PHONE_LLM_NOTE = ("지금은 폰·텔레그램에서 온 질문이다. 조회 도구만 쓸 수 있다. Jira 반영·근태·메일·일정 등록처럼 실행이 필요한 일이면 "
+                  "'그 일은 PC 킴스 허브 챗이나 승인 화면에서 해 주세요'라고 한 줄로 안내한다. 답은 15줄 이내, 목록은 '- '로.")
 
 
 # --- Gemini --------------------------------------------------------------------------
@@ -1066,12 +1187,15 @@ def system_prompt(today: date) -> str:
             "근태신청서 상신, 메일 발송, 그룹웨어 결재는 하지 않는다. 사용자가 직접 한다.\n"
             "생각이 많이 필요한 글쓰기·정리는 ask_claude 로 Claude 대기열에 맡긴다.\n"
             "그룹웨어(메일함, 메일 초안, 확장 일정) 일은 groupware 도구로 메일 확장에 맡기고, 결과는 잠시 뒤 챗에 뜬다고 안내한다.\n"
-            "할 수 없는 일이면 할 수 없다고 말하고 허브에서 할 수 있는 방법을 한 줄로 알려 준다.")
+            "할 수 없는 일이면 할 수 없다고 말하고 허브에서 할 수 있는 방법을 한 줄로 알려 준다.\n"
+            "말이 짧거나 맞춤법이 틀려도 뜻을 짐작해 맞는 도구를 먼저 불러 본다(되묻기보다 조회가 먼저). 용어: 서브작업·하위 작업 = 부작업, 큰틀 = 에픽, "
+            "준비함 = Claude 가 미리 만든 초안의 승인 대기, 계획서 = 새 개발의 프로그램 계획서(승인하면 Jira 등록). "
+            "'Jira 에 뭐가 올라가', '작업·부작업 구성' 같은 질문은 get_dev 를 부른다.")
 
 
 def gemini_reply(text: str, past: list[dict[str, Any]], today: date | None = None,
                  post: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None,
-                 cfg: dict[str, Any] | None = None) -> dict[str, Any]:
+                 cfg: dict[str, Any] | None = None, tool_names: list[str] | None = None, extra: str = "") -> dict[str, Any]:
     cfg = cfg or gemini_config()
     if not cfg:
         return {"text": "규칙으로 알아듣지 못했고, Gemini 키가 없어 더 처리할 수 없습니다.\n\n" + HELP, "via": "rule"}
@@ -1091,7 +1215,7 @@ def gemini_reply(text: str, past: list[dict[str, Any]], today: date | None = Non
         if m.get("text") and m.get("role") in ("user", "assistant"):
             contents.append({"role": role, "parts": [{"text": str(m["text"])[:1500]}]})
     contents.append({"role": "user", "parts": [{"text": text[:2000]}]})
-    decls = [{"name": n, "description": d, "parameters": p} for n, (d, p, _) in TOOLS.items()]
+    decls = [{"name": n, "description": d, "parameters": p} for n, (d, p, _) in TOOLS.items() if tool_names is None or n in tool_names]
     cards: list[dict[str, Any]] = []
     pending_cmds: list[str] = []
     used_tools: list[str] = []
@@ -1101,7 +1225,7 @@ def gemini_reply(text: str, past: list[dict[str, Any]], today: date | None = Non
     error = ""
     try:
         for _ in range(MAX_TOOL_ROUNDS + 1):
-            body = {"systemInstruction": {"parts": [{"text": system_prompt(today)}]}, "contents": contents,
+            body = {"systemInstruction": {"parts": [{"text": system_prompt(today) + ("\n" + extra if extra else "")}]}, "contents": contents,
                     "tools": [{"functionDeclarations": decls}], "generationConfig": {"temperature": 1.0, "maxOutputTokens": 1200}}
             data = post(cfg, body)
             usage = data.get("usageMetadata") or {}
@@ -1117,7 +1241,7 @@ def gemini_reply(text: str, past: list[dict[str, Any]], today: date | None = Non
             responses = []
             for call in calls:
                 name, args = call.get("name", ""), call.get("args") or {}
-                result = run_tool(name, args)
+                result = run_tool(name, args) if tool_names is None or name in tool_names else {"error": "폰에서는 쓸 수 없는 도구"}
                 used_tools.append(name)
                 if result.get("card"):
                     cards.append(result["card"])

@@ -274,7 +274,7 @@ def _pdf_text(path: Path, max_pages: int = 300) -> str:
         from pypdf import PdfReader
     except ImportError as exc:
         raise ValueError("pdf 를 읽으려면 pypdf 가 필요합니다 (허브 POST /api/system/mcp_check 가 설치)") from exc
-    reader = PdfReader(str(path))
+    reader = PdfReader(str(path) if isinstance(path, Path) else path)
     pages = []
     for i, page in enumerate(reader.pages[:max_pages], 1):
         text = (page.extract_text() or "").strip()
@@ -283,13 +283,14 @@ def _pdf_text(path: Path, max_pages: int = 300) -> str:
 
 
 def _xlsx_text(path: Path, max_rows: int = 400) -> str:
+    import html
     import zipfile
 
     with zipfile.ZipFile(path) as z:
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
             sx = z.read("xl/sharedStrings.xml").decode("utf-8", errors="replace")
-            shared = [re.sub(r"<[^>]+>", "", si) for si in re.findall(r"<si>(.*?)</si>", sx, re.S)]
+            shared = [html.unescape(re.sub(r"<[^>]+>", "", si)) for si in re.findall(r"<si>(.*?)</si>", sx, re.S)]
         out = []
         for name in sorted(n for n in z.namelist() if n.startswith("xl/worksheets/sheet") and n.endswith(".xml")):
             out.append(f"## {Path(name).stem}")
@@ -303,33 +304,63 @@ def _xlsx_text(path: Path, max_rows: int = 400) -> str:
                         idx = int(value.group(1))
                         cells.append(shared[idx] if idx < len(shared) else "")
                     else:
-                        cells.append((text or value).group(1) if (text or value) else "")
+                        cells.append(html.unescape((text or value).group(1)) if (text or value) else "")
                 out.append("\t".join(cells))
         return "\n".join(out)
 
 
-def _read_file(path: Path) -> str:
-    suffix = path.suffix.lower()
+def _read_bytes(path: Path) -> bytes:
+    """클라우디움 문서도 읽도록 Release_claude 의 클라우디움 워커를 거친다(scripts/pc_files.py). 워커가 없으면 직접 읽는다."""
+    try:
+        scripts_dir = str(Path(__file__).resolve().parents[1])
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import pc_files  # type: ignore
+
+        return pc_files.read_bytes(path)[0]
+    except ImportError:
+        return path.read_bytes()
+
+
+def _decode_text(data: bytes) -> str:
+    for enc in ("utf-8", "cp949"):
+        try:
+            return data.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")
+
+
+def text_from_bytes(name: str, data: bytes) -> str:
+    """파일 이름(확장자)과 내용으로 글자를 뽑는다. 폰 보기(portal_files)도 쓴다."""
+    import io
+
+    suffix = Path(name).suffix.lower()
+    stream = io.BytesIO(data)
     if suffix == ".docx":
-        return _docx_text(path)
+        return _docx_text(stream)
     if suffix == ".xlsx":
-        return _xlsx_text(path)
+        return _xlsx_text(stream)
     if suffix == ".pptx":
-        return _pptx_text(path)
+        return _pptx_text(stream)
     if suffix == ".hwpx":
-        return _hwpx_text(path)
+        return _hwpx_text(stream)
     if suffix == ".pdf":
-        return _pdf_text(path)
+        return _pdf_text(stream)
     if suffix == ".hwp":
         raise ValueError("예전 한글(.hwp)은 글자를 뽑지 못합니다. 한글에서 hwpx 나 pdf 로 저장하면 읽을 수 있습니다")
     if suffix in TEXT_EXT:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        text = _decode_text(data)
         if suffix in (".html", ".htm"):
             text = re.sub(r"<(script|style)[^>]*>.*?</\1>", "", text, flags=re.S | re.I)
             text = re.sub(r"<[^>]+>", " ", text)
             text = re.sub(r"[ \t]+", " ", text)
         return text
     raise ValueError(f"{suffix} 파일은 글자를 뽑지 못합니다 (md, txt, csv, json, html, docx, xlsx, pptx, hwpx, pdf 만)")
+
+
+def _read_file(path: Path) -> str:
+    return text_from_bytes(path.name, _read_bytes(path))
 
 
 def read_document(args: dict[str, Any]) -> str:

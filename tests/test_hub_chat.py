@@ -168,6 +168,7 @@ def test_phone_reply_reads_only(monkeypatch):
     monkeypatch.setattr(hub_chat, "submit_request_reply", lambda intent, via="hub": called.append((intent["kind"], via)) or "승인 요청")
     assert hub_chat.phone_reply("내일 반차 신청")["text"] == "승인 요청" and called[-1][1] == "phone"
     monkeypatch.setattr(hub_chat, "rule_reply", lambda text: None)
+    monkeypatch.setattr(hub_chat, "gemini_config", lambda: None)
     assert "알아듣지 못했습니다" in hub_chat.phone_reply("날씨 어때")["text"]
 
 
@@ -271,3 +272,51 @@ def test_meeting_registration_text_and_tool(chat_env, monkeypatch):
     res = hub_chat.run_tool("add_visit", {"date": "2026-12-16", "time": "10:00", "place": "설계 리뷰", "kind": "meeting", "minutes": 90})
     assert calls[-1] == ("add", {"text": "회의: 12/16 10:00 설계 리뷰 (90분)"}) and res["cards"] == []
     assert "회의 녹음" in hub_chat.HELP
+
+
+DEV = {"projects": [{"name": "EOL 튜닝 간이 프로그램 제작", "repo": "SUBEOL", "now": "SW 설계문서", "epic": "APPL-1061",
+                     "steps": ["요구사항 분석서: 완료", "프로그램 계획서: 승인 대기"], "jira": [],
+                     "plan_pending": {"status": "승인 대기", "title": "EOL 튜닝 간이 프로그램 제작 프로그램 계획서 (2판)", "epic": "APPL-1061",
+                                      "tasks": [{"작업": "컨셉 협의", "기간": "2026-12-17~2026-12-17", "완료로 등록": True,
+                                                 "부작업": [{"이름": "공정 흐름·화면 구성 협의", "기간": "2026-12-17~2026-12-17", "완료로 등록": True}]},
+                                                {"작업": "SW설계서 작성", "기간": "2026-12-17~2026-12-18", "완료로 등록": False,
+                                                 "부작업": [{"이름": "현행 소스 구조 분석", "기간": "2026-12-17~2026-12-17", "완료로 등록": False}]}],
+                                      "note": "승인하면 이대로 Jira 에 만든다"}}]}
+
+
+def test_jira_plan_questions_answer_from_dev_projects(chat_env, monkeypatch):
+    monkeypatch.setattr(hub_chat, "tool_dev", lambda name="": DEV)
+    for text in ("지라에 올라갈 서브eol 작업이랑 서브작업이뭐니", "EOL 부작업 뭐야", "지라에 어떻게 만들어질지 보여줘", "개발 현황"):
+        out = hub_chat.respond(text)
+        assert out["via"] == "rule" and "큰틀 APPL-1061 아래 작업 2개, 부작업 2개" in out["text"], text
+        assert "1. 컨셉 협의 (12-17~12-17) · 완료로 등록" in out["text"] and "   - 현행 소스 구조 분석" in out["text"]
+    phone = hub_chat.phone_reply("지라에 등록될 작업이랑 서브작업 알려줘")
+    assert "SW설계서 작성" in phone["text"] and phone["via"] == "phone"
+    assert hub_chat.respond("지연된 작업")["text"].startswith("지연")
+
+
+def test_phone_falls_back_to_gemini_with_read_only_tools(monkeypatch):
+    monkeypatch.setattr(hub_chat, "rule_reply", lambda text: None)
+    monkeypatch.setattr(hub_chat, "gemini_config", lambda: {"model": "m", "api_key": "k"})
+    monkeypatch.setattr(hub_chat, "_log", lambda entry: None)
+    desc, params, _ = hub_chat.TOOLS["get_dev"]
+    monkeypatch.setitem(hub_chat.TOOLS, "get_dev", (desc, params, lambda name="": DEV))
+    seen = {"n": 0, "decls": [], "responses": []}
+
+    def post(cfg, body):
+        seen["n"] += 1
+        seen["decls"] = [d["name"] for d in body["tools"][0]["functionDeclarations"]]
+        part = body["contents"][-1]["parts"][0]
+        if "functionResponse" in part:
+            seen["responses"].append(part["functionResponse"])
+        if seen["n"] == 1:
+            return {"candidates": [{"content": {"parts": [{"functionCall": {"name": "groupware", "args": {"request": "메일 보내"}}}]}}]}
+        if seen["n"] == 2:
+            return {"candidates": [{"content": {"parts": [{"functionCall": {"name": "get_dev", "args": {}}}]}}]}
+        return {"candidates": [{"content": {"parts": [{"text": "EOL은 작업 2개가 올라갑니다."}]}}]}
+    monkeypatch.setattr(hub_chat, "_post_gemini", post)
+    out = hub_chat.phone_reply("그 개발 건 어떻게 돼 가")
+    assert out == {"text": "EOL은 작업 2개가 올라갑니다.", "via": "phone-gemini"}
+    assert "groupware" not in seen["decls"] and "search_all" not in seen["decls"] and "get_dev" in seen["decls"]
+    assert seen["responses"][0]["response"] == {"error": "폰에서는 쓸 수 없는 도구"}
+    assert seen["responses"][1]["response"]["projects"][0]["epic"] == "APPL-1061"

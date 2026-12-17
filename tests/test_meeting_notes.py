@@ -47,7 +47,7 @@ def test_run_writes_note_moves_audio_and_queues(tmp_path, monkeypatch):
     assert len(res["processed"]) == 1 and not res["errors"]
     note = res["processed"][0]["note"]
     text = open(note, encoding="utf-8").read()
-    assert text.count("(작성)") == 9 and "[01:05] 배포는 금요일" in text and "길이 01:12" in text
+    assert text.count("(작성)") == 9 and "- 회의명: 주간 회의" in text and "## 미결·확인 필요" in text and "[01:05] 배포는 금요일" in text and "길이 01:12" in text
     for heading in ("## 회의 개요", "## 요약", "## 안건별 논의", "## 결정 사항", "## 액션 아이템", "## 다음 일정", "## 전사"):
         assert heading in text
     assert text.index("## 다음 일정") < text.index("## 전사")

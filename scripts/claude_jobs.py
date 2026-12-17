@@ -26,7 +26,8 @@ KINDS = {"polish_draft": "문서 초안 다듬기", "weekly_summary": "주간보
          "reply_draft": "완료 회신 초안 다듬기", "chat_request": "챗에서 맡긴 일", "meeting_notes": "회의록 요약·액션 아이템",
          "prep_mail_reply": "회신·첨부 초안 미리 쓰기", "prep_doc": "문서 미리 준비", "prep_code": "코드 변경안 미리 준비",
          "prep_dev_req": "요구사항 분석서 쓰기", "prep_dev_plan": "프로그램 계획서·Jira 계획 쓰기", "prep_dev_design": "SW 설계문서 쓰기",
-         "prep_dev_manual": "사용자 매뉴얼 쓰기", "prep_dev_slides": "발표 HTML 원고 쓰기", "prep_dev_change": "요구사항 변경 영향 분석"}
+         "prep_dev_manual": "사용자 매뉴얼 쓰기", "prep_dev_slides": "발표 HTML 원고 쓰기", "prep_dev_change": "요구사항 변경 영향 분석",
+         "file_summary": "파일 AI 요약"}
 _lock = threading.Lock()
 
 

@@ -337,6 +337,12 @@ class JiraApiTaskProvider(TaskProvider):
         "할 일": {"할 일"},
     }
 
+    TRANSITION_NAMES = {
+        "종료 요청": ("종료 요청", "완료", "종료", "Done"),
+        "진행 중": ("진행 중", "To 진행", "진행", "In Progress"),
+        "할 일": ("할 일", "To Do"),
+    }
+
     def transition_issue(self, issue_key: str, status: str, comment: str = "") -> bool:
         """Transition a Jira issue to the given status name.
 
@@ -366,6 +372,15 @@ class JiraApiTaskProvider(TaskProvider):
             # 2) Need to actually transition — pre-check available transitions
             avail = self._request("GET", f"/rest/api/2/issue/{issue_key}/transitions")
             available_ids = {tr["id"]: tr["name"] for tr in avail.get("transitions", [])}
+            if transition_id not in available_ids:
+                # 에픽 등 흐름이 다른 이슈는 전환 id 가 다르다(2026-12-17 에픽: "완료, 진행 중, 등록, To 진행").
+                # 같은 뜻의 이름이 있으면 그것을 쓴다.
+                for want in self.TRANSITION_NAMES.get(status, (status,)):
+                    alt = next((tid for tid, name in available_ids.items() if name == want), None) or next(
+                        (tid for tid, name in available_ids.items() if name.startswith(want)), None)
+                    if alt:
+                        transition_id = alt
+                        break
             if transition_id not in available_ids:
                 avail_names = list(available_ids.values()) or ["없음"]
                 self.last_error = (
@@ -406,6 +421,19 @@ class JiraApiTaskProvider(TaskProvider):
             self.last_error = str(e)
             return False
 
+    def delete_issue(self, issue_key: str, delete_subtasks: bool = False) -> bool:
+        """이슈를 지운다(되돌릴 수 없음). 사람이 확인한 키에만 쓴다 — 허브 /api/jira/delete 가 백업을 남긴 뒤 부른다."""
+        self.last_error = ""
+        if not re.fullmatch(r"[A-Z][A-Z0-9]+-[0-9]+", issue_key or ""):
+            self.last_error = "이슈 키 형식이 올바르지 않습니다"
+            return False
+        try:
+            self._request("DELETE", f"/rest/api/2/issue/{issue_key}?deleteSubtasks={'true' if delete_subtasks else 'false'}")
+            return True
+        except Exception as e:
+            self.last_error = str(e)
+            return False
+
     def complete_issue(self, issue_key: str, comment: str = "") -> bool:
         """Mark issue as '종료 요청' and always leave a completion comment.
 
@@ -415,6 +443,14 @@ class JiraApiTaskProvider(TaskProvider):
         note = (comment or "").strip() or (
             f"AutoReport 완료 처리 ({date.today().isoformat()}) — 작업 완료로 종료 요청"
         )
+        # 이 Jira 흐름은 '할 일' 에서 바로 '종료 요청' 으로 못 간다(2026-12-17: "가용 트랜지션: To 진행 (최초)").
+        # '진행 중' 을 먼저 거친다. 이미 진행 중 이후면 transition_issue 가 아무것도 안 한다.
+        if not self.transition_issue(issue_key, "진행 중", ""):
+            step_error = self.last_error
+            if self.transition_issue(issue_key, "종료 요청", note):
+                return True
+            self.last_error = f"{self.last_error} / 진행 중 거치기 실패: {step_error}"
+            return False
         return self.transition_issue(issue_key, "종료 요청", note)
 
     def update_description(self, issue_key: str, description: str) -> bool:

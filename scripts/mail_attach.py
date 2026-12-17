@@ -233,6 +233,16 @@ def text_of(rid: str) -> str:
         return ""
 
 
+def files_by_mail(mail_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """여러 메일의 첨부를 한 번에(색인을 한 번만 읽는다). 앱 스냅샷용."""
+    want, out = set(i for i in mail_ids if i), {}
+    for r in load():
+        mid = r.get("mail_id")
+        if mid in want and Path(r.get("path", "")).exists():
+            out.setdefault(mid, []).append({"id": r["id"], "name": r["name"], "size": r.get("size", 0), "text": r.get("text", False)})
+    return out
+
+
 def for_mail(mail_id: str) -> list[dict[str, Any]]:
     return [{"id": r["id"], "name": r["name"], "size": r.get("size", 0), "text": r.get("text", False)}
             for r in load() if mail_id and r.get("mail_id") == mail_id and Path(r.get("path", "")).exists()]
@@ -270,7 +280,7 @@ def open_file(rid: str) -> dict[str, Any]:
 FIND_RE = re.compile(r"^(?P<q>.+?)\s*(?:파일|첨부|문서|자료)?\s*(?:을|를)?\s*(?:찾아\s*줘|찾아\s*봐|찾아\s*주세요|어디\s*있(?:어|지|나요)?|검색해\s*줘)\s*[?？.]?$")
 FOLDER_LABELS = {"Downloads": "다운로드", "Documents": "문서", "Desktop": "바탕 화면"}
 FILE_HINT = re.compile(r"(파일|첨부|문서|자료|도면|견적서|보고서|사양서|엑셀|excel|pdf|ppt|hwp|xlsx|docx|zip|bin|hex)", re.I)
-PICK_RE = re.compile(r"^\s*(?P<n>\d{1,2})\s*번\s*(?:파일\s*)?(?:을|를)?\s*(?P<act>열어|보내|줘|전송)")
+PICK_RE = re.compile(r"^\s*(?P<n>\d{1,2})\s*번\s*(?:파일\s*)?(?:을|를)?\s*(?P<act>열어|보내|줘|전송|요약)")
 
 
 def _remember(via: str, items: list[dict[str, Any]]) -> None:
@@ -350,7 +360,8 @@ def find_reply(text: str, via: str = "hub") -> str | None:
         snip = str(it.get("snippet") or "").strip() if r else ""
         if snip and snip != it["title"][: len(snip)]:
             lines.append(f"   └ {snip[:80]}")
-    lines.append("\"1번 열어줘\"라고 하면 PC 에서 엽니다." if via == "hub" else "\"1번 보내줘\"라고 하면 텔레그램으로 보냅니다(20MB까지).")
+    lines.append("\"1번 열어줘\"라고 하면 PC 에서 엽니다. \"1번 요약해줘\"는 Claude AI 요약." if via == "hub"
+                 else "\"1번 보내줘\"라고 하면 텔레그램으로 보냅니다(20MB까지). \"1번 요약해줘\"는 Claude AI 요약.")
     return "\n".join(lines)
 
 
@@ -368,6 +379,12 @@ def pick_reply(text: str, via: str = "hub") -> str | None:
     path = Path(it.get("path") or "")
     if not path.exists():
         return "그 파일이 PC에서 없어졌습니다. 다시 찾아 주세요."
+    if m.group("act") == "요약":
+        fid = _file_id(path)
+        if not fid:
+            return "그 파일은 허브 파일 목록에 없어 요약하지 못합니다. 킴스 허브 › 파일에서 찾아 [AI 요약]을 눌러 주세요."
+        res = _sib("file_view").request_summary(fid, via=via)
+        return res.get("message") or res.get("error") or "요약을 맡기지 못했습니다"
     if m.group("act") == "열어":
         if via != "hub":
             return f"폰에서는 \"{n}번 보내줘\"라고 하면 텔레그램으로 받습니다. PC 에서 열려면 킴스 허브 챗에서 같은 말을 해 주세요."
@@ -383,13 +400,26 @@ def pick_reply(text: str, via: str = "hub") -> str | None:
     return f"텔레그램으로 보냈습니다: {path.name}" if res.get("ok") else f"보내지 못했습니다: {res.get('error', '')}"
 
 
+def _file_id(path: Path) -> str:
+    """찾은 파일의 허브 id (저장된 첨부 a-<id> · 문서 기록부 r-<id> · 내 폴더 파일) — AI 요약용."""
+    target = str(path).lower()
+    rec = next((r for r in load() if str(r.get("path") or "").lower() == target), None)
+    if rec:
+        return "a-" + rec["id"]
+    data = _sib("app_data")
+    for f in (data.registry_files() + data.folder_files()):
+        if str(f.get("path") or "").lower() == target:
+            return str(f["id"])
+    return ""
+
+
 def send_to_telegram(path: Path) -> dict[str, Any]:
     try:
         ps = _sib("portal_sync")
         cfg = ps.portal_config()
         if not cfg.get("enabled"):
             return {"ok": False, "error": "폰 포털 설정이 없습니다"}
-        b64 = base64.b64encode(path.read_bytes()).decode("ascii")
+        b64 = base64.b64encode(_sib("pc_files").read_bytes(path, limit=SEND_MAX_BYTES)[0]).decode("ascii")
         return ps._post(cfg, "/api/pc/telegram/document", {"name": path.name[:120], "b64": b64, "caption": path.name[:200]}, timeout=180)
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:120]}"}

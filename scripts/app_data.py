@@ -175,6 +175,14 @@ def groupware_files() -> list[dict[str, Any]]:
     return out
 
 
+def _annotated(items: list[dict[str, Any]], prefix: str = "") -> list[dict[str, Any]]:
+    """AI 요약 상태·폰 보기 여부(scripts/file_view.py)를 붙인다."""
+    fv = _safe(lambda: _sib("file_view"), None)
+    if fv:
+        _safe(lambda: fv.annotate(items, prefix), None)
+    return items
+
+
 def all_files() -> list[dict[str, Any]]:
     items = registry_files() + groupware_files() + folder_files()
     items.sort(key=lambda f: f.get("modified") or "", reverse=True)
@@ -204,6 +212,7 @@ def mails(limit: int = MAIL_LIMIT) -> list[dict[str, Any]]:
     ma = _safe(lambda: _sib("mail_actions"), None)
     asked = _safe(lambda: ma._read_offers().get("mails") or {}, {}) if ma else {}
     att = _safe(lambda: _sib("mail_attach"), None)
+    by_mail = _safe(lambda: att.files_by_mail([_fid("mail", k) for k, _ in rows]), {}) if att else {}
     out = []
     for key, m in rows:
         fid = _fid("mail", key)
@@ -213,7 +222,8 @@ def mails(limit: int = MAIL_LIMIT) -> list[dict[str, Any]]:
                     "preview": str(m.get("preview") or "")[:300], "box": m.get("box", ""),
                     "reply": extra.get("reply") or [], "guess": extra.get("guess"), "has_body": bool(extra.get("has_body")),
                     "answer": str((asked.get(fid) or {}).get("answer") or ""),
-                    "files": _safe(lambda: att.for_mail(fid), []) if att else []})
+                    "files": by_mail.get(fid, [])})
+    _annotated([f for m in out for f in m["files"]], "a-")
     return out
 
 
@@ -435,11 +445,12 @@ def snapshot(*, include_visits: bool = True) -> dict[str, Any]:
         "tasks": tasks(sched, progress),
         "events": events, "visit_error": visit_error, "loading": (include_visits and visits_loading()) or folders_loading(),
         "mails": mail_rows,
-        "files": all_files(),
+        "files": _annotated(all_files()),
         "approvals": _approvals(changes),
         "prep": _safe(lambda: _sib("prep_work").listing(), []),
         "leave": leave_view(),
         "dev": _safe(lambda: _sib("dev_flow").listing(), []),
+        "meetings": _annotated(_safe(lambda: _sib("meeting_notes").listing(), []), "m-"),
         "dev_repos": [c["name"] for c in _safe(lambda: _sib("dev_flow").repo_choices(), [])],
         "dashboard": dashboard(hub, sched, changes, mail_rows),
     }

@@ -1248,7 +1248,8 @@ const TELEGRAM_DOC_MAX = 20 * 1024 * 1024;
 const DOC_PREFIX = "doc:";
 const DOC_INDEX_KEY = "doc_index";
 const DOC_MAX_CHARS = 1_900_000;
-const DOC_KEY_RE = /^(dev\/[0-9a-f]{12}\/[^/\\]{1,80}\.html|prep\/[0-9a-f]{12}\/doc\/\d{1,2})$/;
+const DOC_KEY_RE = /^(dev\/[0-9a-f]{12}\/[^/\\]{1,80}\.html|prep\/[0-9a-f]{12}\/doc\/\d{1,2}|file\/(?:[0-9a-f]{12}|r-[A-Za-z0-9_-]{1,40}|[am]-[0-9a-f]{12}))$/;
+const FILE_ID_RE = /^(?:[0-9a-f]{12}|r-[A-Za-z0-9_-]{1,40}|[am]-[0-9a-f]{12})$/;
 const DOC_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 function docMissingPage() {
@@ -1261,10 +1262,14 @@ export function isTelegramQuestion(text) {
   const t = String(text || "").trim();
   if (!t || /^(메모|할\s*일|todo)\s*[:：]/i.test(t)) return false;
   if (/[?？]\s*$/.test(t) || /^(질문|검색|찾기)\s*[:：]?\s*\S/.test(t)) return true;
-  if (/^\d{1,2}\s*번\s*(?:파일\s*)?(?:을|를)?\s*(?:보내|열어|전송)/.test(t)) return true;
+  if (/^\d{1,2}\s*번\s*(?:파일\s*)?(?:을|를)?\s*(?:보내|열어|전송|요약)/.test(t)) return true;
   if (/(파일|첨부|문서|자료|도면|견적서|보고서|사양서|엑셀|pdf|ppt|hwp|xlsx|docx|zip)/i.test(t) && /(찾아\s*(줘|봐|주세요)|어디\s*있(?:어|지|나|나요|어요)?|검색해\s*줘)\s*[?？.]?$/.test(t)) return true;
+  // 물음표가 없어도 묻거나 부탁하는 말이면 PC 가 답한다 (2026-12-17 "챗이 너무 못 알아들어"). 평서문은 그대로 메모.
+  if (ASK_WORD_RE.test(t) || ASK_END_RE.test(t)) return true;
   return t.length <= 25 && /(오늘\s*할\s*일|지연|마감\s*위험|승인\s*대기|연차|결재\s*문서|이번\s*주|이번\s*달|현황)/.test(t);
 }
+const ASK_WORD_RE = /(뭐|뭔|무엇|무슨|어떻게|어때|언제|어디|누가|누구|몇\s*(?:개|건|명|일|시|번째)|얼마|왜)/;
+const ASK_END_RE = /(줘|주세요|줄래(?:요)?|봐(?:요)?|니|나요|냐|까(?:요)?|인가(?:요)?|있어|있나|있니|됐나|됐니|되나|되니|했나|했니|할래|할까)\s*[.!~]*$/;
 
 const TELEGRAM_HELP = [
   "이 봇에 보낼 수 있는 것",
@@ -1274,10 +1279,10 @@ const TELEGRAM_HELP = [
   "- 주소: 정확한 주소, 또는 📎 → 위치 → 방금 일정의 주소 고치기",
   "- /일정 → 예정 목록, 일정 취소 abcd",
   "- 메일 요약 (또는 /메일) → 먼저 볼 메일과 번호 버튼: 📅 일정 등록 · ✉️ 회신 초안(+자료) · 🧩 새 개발. 회신이 필요해 보이는 새 메일은 먼저 물어봅니다",
-  "- 끝에 ? 를 붙인 질문 → PC가 2분 안에 답 (예: 오늘 할 일?, GreencoreMaster 이번 주 어때?)",
-  "- 파일: \"EOL 사양서 파일 찾아줘\" → 번호 목록 → \"1번 보내줘\" (메일 첨부·PC 파일을 여기로, 20MB까지)",
+  "- 질문·부탁 → PC가 2분 안에 답 (예: 오늘 할 일, GreencoreMaster 이번 주 어때, 지라에 올라갈 EOL 작업 알려줘). 규칙으로 모르면 Gemini 가 조회해서 답합니다",
+  "- 파일: \"EOL 사양서 파일 찾아줘\" → 번호 목록 → \"1번 보내줘\" (메일 첨부·PC 파일을 여기로, 20MB까지), \"1번 요약해줘\" (Claude AI 요약)",
   "- 음성 메시지 → PC가 받아 적어 일정·할 일·메모로 (예: \"내일 오후 2시 그린코어 방문\", \"할 일 견적서 보내기\")",
-  "- 그 밖의 글 → 오늘 활동 메모",
+  "- 그 밖의 평서문 → 오늘 활동 메모 (확실히 메모로 남기려면 \"메모: …\")",
   "- /status 승인 대기·지연, /link 포털 링크, /카카오 카카오톡 캘린더 연결",
 ].join("\n");
 
@@ -1841,6 +1846,57 @@ export async function appDevRequest(env, body, kind, now = new Date()) {
   return { ok: true, message: "새 개발을 PC에 넘겼습니다. 다음 동기화(2분 안)에 요구사항 분석을 맡깁니다." };
 }
 
+// 파일 [AI 요약]·[폰에서 보기]: PC 가 다음 동기화에 파일을 읽어 Claude 에게 맡기거나 /hub/file/<id> 로 올린다.
+export async function appFileRequest(env, body, now = new Date()) {
+  const id = String((body && body.id) || "");
+  const act = String((body && body.act) || "");
+  if (!FILE_ID_RE.test(id) || !["summary", "view", "audio"].includes(act) || (act === "audio" && !id.startsWith("m-"))) return { ok: false, error: "그 파일은 요청할 수 없습니다" };
+  await pushState(env, DEV_REQUESTS_KEY, { type: "file", id, act, at: now.toISOString() }, 20);
+  if (act === "audio") return { ok: true, message: "PC에 넘겼습니다. 다음 동기화(2분 안)에 PC가 녹음 파일을 텔레그램으로 보냅니다(20MB까지)." };
+  return { ok: true, message: act === "summary"
+    ? "PC에 넘겼습니다. 다음 동기화(2분 안)에 PC가 파일을 읽어 Claude에게 요약을 맡깁니다."
+    : "PC에 넘겼습니다. PC가 파일을 읽어 올리면(2분 안) 텔레그램으로 알려 드립니다." };
+}
+
+const MEETING_INFO_MAX = { title: 60, place: 80, attendees: 200, purpose: 200 };
+
+function meetingInfo(raw) {
+  const out = {};
+  for (const [k, max] of Object.entries(MEETING_INFO_MAX)) {
+    if (raw && Object.prototype.hasOwnProperty.call(raw, k) && raw[k] !== null && raw[k] !== undefined) {
+      out[k] = String(raw[k]).replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+    }
+  }
+  return out;
+}
+
+export async function appMeetingRequest(env, body, now = new Date()) {
+  const id = String((body && body.id) || "");
+  const act = String((body && body.act) || "");
+  if (act === "pre") {
+    const info = meetingInfo(body && body.info);
+    if (!Object.values(info).some(Boolean)) return { ok: false, error: "넣은 내용이 없습니다" };
+    await pushState(env, DEV_REQUESTS_KEY, { type: "meeting", act: "pre", info, day: new Date(now.getTime() + 9 * 3600 * 1000).toISOString().slice(0, 10), at: now.toISOString() }, 20);
+    return { ok: true, message: "회의 정보를 PC에 넘겼습니다. 녹음이 회의록이 될 때 채웁니다." };
+  }
+  if (!/^[0-9a-f]{12}$/.test(id) || !["title", "info"].includes(act)) return { ok: false, error: "그 회의는 바꿀 수 없습니다" };
+  const info = act === "title" ? meetingInfo({ title: body && body.title }) : meetingInfo(body && body.info);
+  if ("title" in info && !info.title) return { ok: false, error: act === "title" ? "제목을 넣어 주세요" : "회의 제목은 비울 수 없습니다" };
+  if (!Object.keys(info).length) return { ok: false, error: "바꿀 내용이 없습니다" };
+  await pushState(env, DEV_REQUESTS_KEY, act === "title" ? { type: "meeting", id, act, title: info.title, at: now.toISOString() }
+    : { type: "meeting", id, act, info, at: now.toISOString() }, 20);
+  const saved = await getState(env, APP_KEY);
+  const meetings = saved && saved.app && Array.isArray(saved.app.meetings) ? saved.app.meetings : [];
+  const hit = meetings.find((m) => m && m.id === id);
+  if (hit) {
+    Object.assign(hit, info);
+    await setState(env, APP_KEY, saved);
+  }
+  return { ok: true, ...(info.title ? { title: info.title } : {}), message: act === "title"
+    ? "제목을 바꿨습니다. PC의 회의록 제목도 다음 동기화(2분 안)에 바뀝니다."
+    : "회의 정보를 고쳤습니다. PC의 회의록도 다음 동기화(2분 안)에 바뀝니다." };
+}
+
 export async function takeDevRequests(env) {
   const list = (await getState(env, DEV_REQUESTS_KEY)) || [];
   if (list.length) await setState(env, DEV_REQUESTS_KEY, []);
@@ -1965,12 +2021,16 @@ async function route(request, env) {
     }
     if (path === "/api/pc/doc") {
       const body = (await readJson(request)) || {};
-      if (Array.isArray(body.keep)) {
-        const keep = body.keep.map(String).filter((k) => DOC_KEY_RE.test(k)).slice(0, 400);
+      if (Array.isArray(body.keep) || Array.isArray(body.keep_files)) {
+        // keep: 개발 문서(파일 보기 제외) 목록, keep_files: 폰에서 보기로 올린 파일(file/…) 목록. 각자 자기 몫만 지운다.
+        const files = Array.isArray(body.keep_files);
+        const mine = (k) => (files ? k.startsWith("file/") : !k.startsWith("file/"));
+        const keep = (files ? body.keep_files : body.keep).map(String).filter((k) => DOC_KEY_RE.test(k) && mine(k)).slice(0, 400);
         const had = (await getState(env, DOC_INDEX_KEY)) || [];
-        for (const k of had) if (!keep.includes(k)) await env.DB.prepare("DELETE FROM state WHERE k = ?").bind(DOC_PREFIX + k).run();
-        await setState(env, DOC_INDEX_KEY, keep.filter((k) => had.includes(k)));
-        return json({ ok: true, removed: had.filter((k) => !keep.includes(k)).length });
+        const gone = had.filter((k) => mine(k) && !keep.includes(k));
+        for (const k of gone) await env.DB.prepare("DELETE FROM state WHERE k = ?").bind(DOC_PREFIX + k).run();
+        await setState(env, DOC_INDEX_KEY, had.filter((k) => !gone.includes(k)));
+        return json({ ok: true, removed: gone.length });
       }
       const key = String(body.key || "");
       const page = String(body.html || "");
@@ -2033,7 +2093,7 @@ async function route(request, env) {
     return new Response(null, { status: 303, headers: { location: "/", "set-cookie": await sessionHeader(env), ...SECURITY_HEADERS } });
   }
 
-  const docPath = /^\/hub\/(dev\/[0-9a-f]{12}\/[^/]{1,240}|prep\/[0-9a-f]{12}\/doc\/\d{1,2})$/.exec(path);
+  const docPath = /^\/hub\/(dev\/[0-9a-f]{12}\/[^/]{1,240}|prep\/[0-9a-f]{12}\/doc\/\d{1,2}|file\/[A-Za-z0-9_-]{1,48})$/.exec(path);
   if (docPath && method === "GET") {
     if (!(await isHuman(request, env))) return html(loginNeededPage(), 401);
     let key = docPath[1];
@@ -2054,13 +2114,15 @@ async function route(request, env) {
     return json(await appSnapshot(env));
   }
 
-  if (["/api/app/chat", "/api/app/visit-pick", "/api/app/prep-decide", "/api/app/dev-new", "/api/app/dev-change", "/api/app/dev-stage", "/api/app/mail-action"].includes(path) && method === "POST") {
+  if (["/api/app/chat", "/api/app/visit-pick", "/api/app/prep-decide", "/api/app/dev-new", "/api/app/dev-change", "/api/app/dev-stage", "/api/app/mail-action", "/api/app/file", "/api/app/meeting"].includes(path) && method === "POST") {
     if (!sameOrigin(request) || !(await isHuman(request, env))) return json({ ok: false, error: "unauthorized" }, 401);
     const body = (await readJson(request)) || {};
     const res = path === "/api/app/chat" ? await appChat(env, body.message)
       : path === "/api/app/mail-action" ? await mailAction(env, body, "phone")
       : path === "/api/app/visit-pick" ? await appVisitPick(env, body)
       : path === "/api/app/prep-decide" ? await appPrepDecide(env, body)
+      : path === "/api/app/file" ? await appFileRequest(env, body)
+      : path === "/api/app/meeting" ? await appMeetingRequest(env, body)
       : await appDevRequest(env, body, path === "/api/app/dev-change" ? "change" : path === "/api/app/dev-stage" ? "stage" : "new");
     return json(res, res.ok ? 200 : 400);
   }

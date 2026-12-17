@@ -5,6 +5,8 @@ Jira 쓰기(날짜 변경, 완료 처리)는 항상 승인 큐를 거치고, 승
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import json
 import os
 import re
@@ -363,7 +365,7 @@ def decide_change(change_id: str, approve: bool, ctx: HubContext, *, via: str = 
         target = next((c for c in changes if c.get("id") == change_id), None)
         if target is None:
             raise KeyError("변경 요청을 찾을 수 없습니다")
-        if target.get("status") != "pending":
+        if target.get("status") not in ("pending", "failed"):
             return target
         now = datetime.now().isoformat(timespec="seconds")
         if not approve:
@@ -497,7 +499,7 @@ def start_meeting_job(cmd: str, device_id: str = "") -> dict[str, Any]:
     """회의록 스크립트를 Windows 기본 Python 으로 백그라운드 실행한다. cmd 는 setup(설치), run(전사), syncthing, phone,
     syncthing_accept(폰 기기 ID 하나를 승인하고 회의 녹음 폴더를 공유)."""
     global _meeting_proc
-    if cmd not in ("setup", "run", "syncthing", "phone", "syncthing_accept", "recorder_check", "recorder_install"):
+    if cmd not in ("setup", "run", "syncthing", "phone", "syncthing_accept", "recorder_check", "recorder_install", "bench", "bench_quick", "bench_turbo", "bench_medium", "bench_medium2"):
         return {"ok": False, "error": "알 수 없는 명령"}
     if cmd == "syncthing_accept" and not SYNCTHING_ID_RE.fullmatch(device_id or ""):
         return {"ok": False, "error": "기기 ID 형식이 아닙니다"}
@@ -514,7 +516,10 @@ def start_meeting_job(cmd: str, device_id: str = "") -> dict[str, Any]:
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
     script = {"syncthing": ["setup_syncthing.py"], "phone": ["phone_setup.py"],
               "syncthing_accept": ["setup_syncthing.py", "accept", device_id],
-              "recorder_check": ["build_recorder.py", "check"], "recorder_install": ["build_recorder.py", "install"]}.get(cmd, ["meeting_notes.py", cmd])
+              "recorder_check": ["build_recorder.py", "check"], "recorder_install": ["build_recorder.py", "install"],
+              "bench": ["stt_bench.py"], "bench_quick": ["stt_bench.py", "--quick"],
+              "bench_turbo": ["stt_bench.py", "--turbo"], "bench_medium": ["stt_bench.py", "--medium"],
+              "bench_medium2": ["stt_bench.py", "--medium2"]}.get(cmd, ["meeting_notes.py", cmd])
     _meeting_proc = subprocess.Popen([win_python(), str(Path(__file__).resolve().parent / script[0]), *script[1:]], cwd=str(REPO_ROOT),
                                      stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=env,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -740,6 +745,31 @@ def handle_get(handler: Any, parsed: Any, ctx: HubContext) -> bool:
         handler.send_header("Content-Type", "image/png")
         handler.send_header("Content-Length", str(len(body)))
         handler.send_header("Cache-Control", "no-store")
+        handler.end_headers()
+        handler.wfile.write(body)
+        return True
+    match = re.fullmatch(r"/hub/meeting/([0-9a-f]{12})(/audio)?", path)
+    if match:
+        note, audio = _sibling("meeting_notes").find(match.group(1))
+        if match.group(2):
+            if not audio:
+                ctx.json_response(handler, {"ok": False, "error": "녹음 파일이 없습니다"}, 404)
+                return True
+            _send_file_range(handler, audio)
+            return True
+        if not note:
+            ctx.json_response(handler, {"ok": False, "error": "not found"}, 404)
+            return True
+        text = note.read_text(encoding="utf-8", errors="replace")
+        title = (text.splitlines()[0] if text else note.stem).lstrip("# ").strip()
+        meta = "회의록" + (f" · 녹음 {audio.name}" if audio else "")
+        page = _sibling("doc_html").render_doc(title, text, meta)
+        if audio:
+            page = page.replace("</header>", f'<audio class="doc-audio" controls preload="metadata" src="/hub/meeting/{match.group(1)}/audio"></audio></header>', 1)
+        body = page.encode("utf-8")
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/html; charset=utf-8")
+        handler.send_header("Content-Length", str(len(body)))
         handler.end_headers()
         handler.wfile.write(body)
         return True
@@ -1048,6 +1078,105 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
         except Exception as exc:
             ctx.json_response(handler, {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}, 500)
         return True
+    if path == "/api/jira/delete":
+        # Jira 이슈 지우기 (2026-12-17 EOL 구조 변경). 사람이 채팅에서 확인한 키만, confirm="삭제" 와 함께. 지우기 전에 백업을 남긴다.
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        keys = [str(k).strip().upper() for k in (body or {}).get("keys") or [] if ISSUE_KEY_RE.match(str(k).strip().upper())][:20]
+        if (body or {}).get("confirm") != "삭제" or not keys:
+            ctx.json_response(handler, {"ok": False, "error": "keys 와 confirm=\"삭제\" 가 필요합니다"}, 400)
+            return True
+        provider = ctx.provider_getter()
+        if provider is None or not hasattr(provider, "delete_issue"):
+            ctx.json_response(handler, {"ok": False, "error": "Jira 연결이 없습니다"}, 503)
+            return True
+        backup_path = REPO_ROOT / "reports" / f"jira_backup_{datetime.now().strftime('%Y-%m-%d')}_delete.json"
+        backup = read_json(backup_path, {"deleted": []})
+        results = []
+        subtasks = bool((body or {}).get("subtasks"))
+        for key in keys:
+            try:
+                snap = provider._request("GET", f"/rest/api/2/issue/{key}?fields=summary,issuetype,status,parent,subtasks,created")
+            except Exception as exc:
+                results.append({"key": key, "ok": False, "error": f"읽지 못함: {str(exc)[:160]}"})
+                continue
+            backup.setdefault("deleted", []).append({"at": datetime.now().isoformat(timespec="seconds"), "key": key, "subtasks": subtasks, "issue": snap})
+            write_json(backup_path, backup)
+            ok = provider.delete_issue(key, delete_subtasks=subtasks)
+            results.append({"key": key, "ok": ok, "error": "" if ok else str(getattr(provider, "last_error", ""))[:200],
+                            "subtask_keys": [s.get("key") for s in ((snap.get("fields") or {}).get("subtasks") or [])]})
+        gone = {r["key"] for r in results if r["ok"]} | {k for r in results if r["ok"] and subtasks for k in r.get("subtask_keys") or []}
+        try:
+            dev = _sibling("dev_flow")
+            for proj in dev.projects():
+                kept = [j for j in proj.get("jira") or [] if j.get("key") not in gone]
+                if len(kept) != len(proj.get("jira") or []):
+                    proj["jira"] = kept
+                    dev.save(proj)
+        except Exception:
+            pass
+        _append_log({"ts": datetime.now().isoformat(timespec="seconds"), "action": "delete", "keys": keys, "results": results})
+        ctx.json_response(handler, {"ok": all(r["ok"] for r in results), "results": results, "backup": str(backup_path)})
+        return True
+    if path in ("/api/app/meeting", "/api/meetings/rec"):
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        req = body if isinstance(body, dict) else {}
+        mn = _sibling("meeting_notes")
+        try:
+            if path == "/api/app/meeting":
+                act = req.get("act")
+                res = (mn.set_title(str(req.get("id") or ""), str(req.get("title") or "")) if act == "title"
+                       else mn.set_info(str(req.get("id") or ""), req.get("info") if isinstance(req.get("info"), dict) else {}) if act == "info"
+                       else {"ok": False, "error": "알 수 없는 요청"})
+            elif req.get("act") == "start":
+                res = mn.rec_start(str(req.get("title") or ""), req.get("info") if isinstance(req.get("info"), dict) else None)
+            elif req.get("act") == "chunk":
+                try:
+                    data = base64.b64decode(str(req.get("b64") or ""), validate=True)
+                except (ValueError, binascii.Error):
+                    data = None
+                res = mn.rec_chunk(str(req.get("id") or ""), int(req.get("seq") or 0), data) if data is not None else {"ok": False, "error": "조각이 깨졌습니다"}
+            elif req.get("act") == "finish":
+                res = mn.rec_finish(str(req.get("id") or ""), str(req.get("title") or ""))
+                if res.get("ok"):
+                    res["run"] = start_meeting_job("run")
+            else:
+                res = {"ok": False, "error": "알 수 없는 요청"}
+        except Exception as exc:
+            res = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+        ctx.json_response(handler, res)
+        return True
+    if path == "/api/app/file":
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        try:
+            ctx.json_response(handler, _sibling("file_view").handle_hub(body or {}))
+        except Exception as exc:
+            ctx.json_response(handler, {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+        return True
+    if path == "/api/system/pc_files":
+        if not token_ok:
+            ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
+            return True
+        pf = _sibling("pc_files")
+        res = {"ok": True, **pf.status()}
+        if (body or {}).get("start"):
+            res["ensure"] = pf.ensure(spawn=True)
+        if (body or {}).get("id"):
+            fv = _sibling("file_view")
+            info = fv.resolve(str(body["id"]))
+            if info:
+                try:
+                    data, via = pf.read_bytes(info["path"], limit=60 * 1024 * 1024)
+                    res["read"] = {"name": info["name"], "bytes": len(data), "via": via, "head_zip": data[:2] == b"PK", "head_pdf": data[:4] == b"%PDF"}
+                except Exception as exc:
+                    res["read"] = {"error": f"{type(exc).__name__}: {str(exc)[:200]}"}
+        ctx.json_response(handler, res)
+        return True
     if path == "/api/mail/attach-open":
         if not token_ok:
             ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 할 수 있습니다"}, 403)
@@ -1110,7 +1239,7 @@ def handle_post(handler: Any, path: str, body: dict[str, Any], ctx: HubContext, 
         ctx.json_response(handler, start_system_job(path.rsplit("/", 1)[1]))
         return True
     if path in ("/api/meetings/setup", "/api/meetings/run", "/api/meetings/syncthing", "/api/meetings/phone", "/api/meetings/syncthing_accept",
-                "/api/meetings/recorder_check", "/api/meetings/recorder_install"):
+                "/api/meetings/recorder_check", "/api/meetings/recorder_install", "/api/meetings/bench", "/api/meetings/bench_quick", "/api/meetings/bench_turbo", "/api/meetings/bench_medium", "/api/meetings/bench_medium2"):
         if not token_ok:
             ctx.json_response(handler, {"ok": False, "error": "킴스 허브 화면에서만 실행할 수 있습니다"}, 403)
             return True
@@ -1176,6 +1305,40 @@ def render_weekly_html() -> str:
 
 
 AUTHOR_LABELS = {"me": "직접 작성", "claude": "Claude 작성", "together": "함께 작성"}
+
+
+AUDIO_TYPES = {".m4a": "audio/mp4", ".mp4": "audio/mp4", ".aac": "audio/aac", ".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg",
+               ".opus": "audio/ogg", ".webm": "audio/webm", ".flac": "audio/flac", ".amr": "audio/amr", ".3gp": "audio/3gpp"}
+
+
+def _send_file_range(handler: Any, path: Path) -> None:
+    """녹음 재생: 브라우저가 앞뒤로 넘길 수 있게 Range 요청을 받는다."""
+    size = path.stat().st_size
+    start, end = 0, size - 1
+    rng = re.fullmatch(r"bytes=(\d*)-(\d*)", str(handler.headers.get("Range") or ""))
+    if rng and (rng.group(1) or rng.group(2)):
+        if rng.group(1):
+            start = int(rng.group(1))
+            end = min(int(rng.group(2)), size - 1) if rng.group(2) else size - 1
+        else:
+            start = max(0, size - int(rng.group(2)))
+    length = max(0, end - start + 1)
+    handler.send_response(206 if rng else 200)
+    handler.send_header("Content-Type", AUDIO_TYPES.get(path.suffix.lower(), "application/octet-stream"))
+    handler.send_header("Accept-Ranges", "bytes")
+    handler.send_header("Content-Length", str(length))
+    if rng:
+        handler.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+    handler.end_headers()
+    with path.open("rb") as fh:
+        fh.seek(start)
+        left = length
+        while left > 0:
+            chunk = fh.read(min(1 << 16, left))
+            if not chunk:
+                break
+            handler.wfile.write(chunk)
+            left -= len(chunk)
 
 
 def render_prep_doc(item_id: str, index: int) -> str | None:

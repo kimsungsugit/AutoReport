@@ -142,3 +142,23 @@ def test_repair_renames_old_sender_placeholder(env):
     assert mail_attach.known("GCPAS 통합 EOL 컨셉 자료", "", ["컨셉"])["saved"] == ["컨셉"]
     rec = mail_attach.get("abc123abc123")
     assert rec["sender"] == "조승민 <smjo@x.com>" and rec["path"].endswith("조승민_컨셉.pptx") and not old.exists()
+
+
+def test_pick_summary_goes_to_file_view(monkeypatch, tmp_path):
+    f = tmp_path / "사양서.pdf"
+    f.write_bytes(b"%PDF-1.4")
+    monkeypatch.setattr(mail_attach, "_recall", lambda via: [{"path": str(f), "name": f.name}])
+    monkeypatch.setattr(mail_attach, "_file_id", lambda path: "0123456789ab")
+    asked = {}
+
+    class FV:
+        @staticmethod
+        def request_summary(fid, via="hub"):
+            asked.update(fid=fid, via=via)
+            return {"ok": True, "message": "Claude에게 맡겼습니다. 오늘 17:40 Claude 작업 때 요약합니다."}
+    real = mail_attach._sib
+    monkeypatch.setattr(mail_attach, "_sib", lambda name: FV if name == "file_view" else real(name))
+    assert "Claude에게 맡겼습니다" in mail_attach.pick_reply("1번 요약해줘", via="telegram")
+    assert asked == {"fid": "0123456789ab", "via": "telegram"}
+    monkeypatch.setattr(mail_attach, "_file_id", lambda path: "")
+    assert "허브 파일 목록에 없어" in mail_attach.pick_reply("1번 요약해줘")

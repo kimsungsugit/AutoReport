@@ -58,7 +58,7 @@ def test_full_flow_req_plan_design_code_manual_slides(env, monkeypatch):
     plan_item = _stage_item("dev_plan")
     plan = {"epics": {"NEW": "검사기 SW 개발"}, "tasks": [
         {"epic": "NEW", "summary": "바코드 모듈 구현", "description": "FR-01", "start": "2026-12-15", "end": "2026-12-19", "code": True, "subtasks": []},
-        {"epic": "NEW", "summary": "시험 계획 작성", "description": "NFR", "start": "2026-12-16", "end": "2026-12-18", "code": False,
+        {"epic": "NEW", "summary": "시험 계획 작성", "description": "NFR", "start": "2026-12-16", "end": "2026-12-18", "code": False, "done": True,
          "subtasks": [{"summary": "시험 항목", "description": "", "start": "2026-12-16", "end": "2026-12-17"}]}]}
     _write(plan_item, "프로그램계획서.md", "# 검사기 SW 프로그램 계획서\n\n## 일정·WBS\n")
     _write(plan_item, "plan.json", plan)
@@ -66,6 +66,7 @@ def test_full_flow_req_plan_design_code_manual_slides(env, monkeypatch):
     prep_work.ready(plan_item["id"])
     preview = prep_work.listing()[0]["plan"]
     assert len(preview["tasks"]) == 2 and preview["subtask_count"] == 1 and preview["tasks"][0]["code"] is True
+    assert preview["tasks"][1]["done"] is True and preview["tasks"][1]["subs"] == [{"summary": "시험 항목", "start": "2026-12-16", "end": "2026-12-17", "done": False}]
     assert not prep_work.decide(plan_item["id"], "approve")["ok"]
 
     class Provider:
@@ -73,6 +74,10 @@ def test_full_flow_req_plan_design_code_manual_slides(env, monkeypatch):
 
         def create_issue(self, *a, **k):
             return "APPL-900"
+
+        def complete_issue(self, key, note=""):
+            registered.setdefault("closed", []).append(key)
+            return True
     registered = {}
 
     def fake_register(plan_, provider, project_key, store=None, **k):
@@ -96,6 +101,7 @@ def test_full_flow_req_plan_design_code_manual_slides(env, monkeypatch):
     assert p["epic_key"] == "APPL-900" and [j["key"] for j in p["jira"]] == ["APPL-901", "APPL-902"] and p["jira"][0]["code"] is True
     assert visits == ["회의: 1/5 10:00 검사기 SW 설계 검토 (60분)"] and [m["ok"] for m in p["meetings"]] == [True, False]
     assert "Jira 큰틀 APPL-900" in res["item"]["note"] and any("완료" in t for t, _ in env["sent"])
+    assert registered["closed"] == ["APPL-902"] and "완료 처리 1건" in res["item"]["note"]
 
     design = _stage_item("dev_design")
     _write(design, "SW설계문서.md", "# 설계\n\n## 2. 소프트웨어 구성\n\n![그림 1 구성](images/fig01_architecture.svg)\n\n## 3. 모듈 설계\n- 바코드\n")

@@ -5,6 +5,8 @@ const check = (name, cond, detail = "") => { console.log(`${cond ? "PASS" : "FAI
 
 check("file find is a question", isTelegramQuestion("EOL 사양서 파일 찾아줘") && isTelegramQuestion("견적서 어디 있어") && isTelegramQuestion("도면 첨부 찾아 줘"));
 check("pick is a question", isTelegramQuestion("1번 보내줘") && isTelegramQuestion("12 번 파일 보내 줘") && isTelegramQuestion("2번 열어줘"));
+check("questions without ? go to PC", isTelegramQuestion("지라에 올라갈 서브eol 작업이랑 서브작업이뭐니") && isTelegramQuestion("EOL 개발 어떻게 돼 가")
+  && isTelegramQuestion("승인할 거 있어") && isTelegramQuestion("다음 주 일정 알려줘") && isTelegramQuestion("연차 몇 개 남았지"));
 check("plain notes stay notes", !isTelegramQuestion("견적서 보내기 내일까지") && !isTelegramQuestion("1번 회의실 예약함") && !isTelegramQuestion("할 일: 파일 찾아줘"));
 
 const store = new Map([["telegram_chat", JSON.stringify({ chat_id: "42" })]]);

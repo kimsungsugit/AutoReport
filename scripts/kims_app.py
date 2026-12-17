@@ -25,6 +25,7 @@ NAV = [
     ("gantt", "간트", '<path d="M4 4v16h16"/><path d="M7.5 8h6M10 12h7.5M8.5 16h5"/>'),
     ("mail", "메일", '<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4.5 7 7.5 6 7.5-6"/>'),
     ("files", "파일", '<path d="M6 3.5h8l4.5 4.5v12.5H6z"/><path d="M13.5 3.5V8.5h5"/><path d="M9 13h6M9 16.5h6"/>'),
+    ("meet", "회의", '<rect x="9" y="3.5" width="6" height="10.5" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V20.5M8.5 20.5h7"/>'),
     ("dev", "개발", '<path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5.5l-3 13"/>'),
     ("chat", "챗", '<path d="M4 5.5h16v10H11l-4.5 3.5v-3.5H4z"/><path d="M8 10.5h8"/>'),
 ]
@@ -131,6 +132,7 @@ APP_BODY = r"""
           <button class="kh-icon-btn kh-icon-btn--sm" type="button" data-g-step="1" aria-label="뒤로"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg></button></div>
         <div class="kh-seg" id="gSpan"></div>
         <div class="kh-seg" id="gOnly"></div>
+        <button class="kh-btn kh-btn--sm" type="button" id="gPick">큰틀 고르기</button>
         <div class="kh-legend" aria-hidden="true"><span><i class="kh-dot kh-dot--red"></i>지연</span><span><i class="kh-dot kh-dot--beam"></i>진행</span><span><i class="kh-dot kh-dot--soft"></i>예정</span><span><i class="kh-dot kh-dot--green"></i>완료</span></div>
         <div class="kh-pager" id="gPager"></div>
       </div>
@@ -159,6 +161,16 @@ APP_BODY = r"""
         <div class="kh-pager" id="fPager"></div>
       </div>
       <ul class="kh-list kh-list--two" id="fList" data-empty="파일이 없습니다"></ul>
+    </section>
+
+    <section class="kh-view" data-view="meet" aria-labelledby="meTitle">
+      <div class="kh-vhead">
+        <h2 class="kh-vtitle" id="meTitle">회의</h2>
+        <span class="kh-vnote">녹음하면 PC가 받아 적고, Claude가 요약·결정·액션 아이템을 채웁니다</span>
+        <span class="kh-count" id="meCount"></span>
+        <button class="kh-btn kh-btn--sm kh-btn--primary" id="meRec" type="button">지금 녹음</button>
+      </div>
+      <ul class="kh-list kh-list--two" id="meList" data-empty="회의록이 없습니다. 폰 '회의 녹음' 앱으로 녹음하면 여기에 생깁니다"></ul>
     </section>
 
     <section class="kh-view" data-view="dev" aria-labelledby="dTitle">
@@ -194,20 +206,27 @@ APP_BODY = r"""
     <div class="kh-sheet-body" id="khSheetBody"></div>
   </article>
 </div>
+<div class="kh-viewer" id="khViewer" hidden role="dialog" aria-modal="true" aria-labelledby="khViewerTitle">
+  <header class="kh-viewer-head"><h2 class="kh-viewer-title" id="khViewerTitle"></h2>
+    <a class="kh-btn kh-btn--sm" id="khViewerOut" href="#" target="_blank" rel="noopener">새 창으로 열기</a>
+    <button class="kh-btn kh-btn--sm kh-btn--primary" type="button" data-vclose>닫기</button></header>
+  <iframe class="kh-viewer-frame" id="khViewerFrame" title="문서 보기"></iframe>
+</div>
+<div class="kh-rec" id="khRec" hidden><span class="kh-rec-dot" aria-hidden="true"></span><span class="kh-rec-text" id="khRecText">녹음 중</span><button class="kh-btn kh-btn--sm" type="button" id="khRecStop">녹음 종료</button></div>
 <div class="kh-toast" id="khToast" role="status" aria-live="polite"></div>
 
 <script>
 (function () {
   'use strict';
   var MODE = document.body.getAttribute('data-mode') === 'pc' ? 'pc' : 'cloud';
-  var VIEWS = ['home', 'tasks', 'approvals', 'projects', 'leave', 'calendar', 'gantt', 'mail', 'files', 'dev', 'chat'];
+  var VIEWS = ['home', 'tasks', 'approvals', 'projects', 'leave', 'calendar', 'gantt', 'mail', 'files', 'meet', 'dev', 'chat'];
   var NAV_OF = { tasks: 'home', approvals: 'home', projects: 'dev', leave: 'home' };
   var DOW = ['일', '월', '화', '수', '목', '금', '토'];
   var S = {
     data: null, view: 'home', err: '',
     tasks: { seg: 'late', page: 0 }, appr: { page: 0, seg: '' }, proj: { page: 0 }, leave: { seg: 'leave', page: 0, month: 0, year: 0, data: null }, dev: { page: 0 },
     cal: { mode: 'month', cursor: null, f: { task: true, meet: true, leave: true }, page: 0 },
-    gantt: { span: 42, start: null, only: 'open', open: {}, page: 0 },
+    gantt: { span: 42, start: null, only: 'open', open: {}, page: 0, pick: loadPick() },
     mail: { seg: 'all', q: '', page: 0, sel: '' },
     files: { seg: 'all', q: '', page: 0 },
     chat: { history: [], busy: false, loaded: false, waiting: {} }
@@ -480,9 +499,11 @@ APP_BODY = r"""
       ['기한', esc(p.due ? mdw(parseDay(p.due) || new Date(p.due)) : '-')]].concat(p.note ? [['메모', esc(p.note)]] : []).concat(p.branch ? [['브랜치', '<code>' + esc(p.branch) + '</code>']] : []));
     if (p.plan && (p.plan.tasks || []).length) {
       var pl = p.plan;
-      html += '<div class="kh-plan"><p class="kh-plan-lead">' + (p.status === 'review' ? '최종 완료 승인하면 Jira에 큰틀 1개' + (pl.epic ? ' (' + esc(pl.epic) + ')' : '') + ', 작업 ' + pl.tasks.length + '개, 부작업 ' + pl.subtask_count + '개를 만들고 회의 ' + (pl.meetings || []).length + '개를 예약합니다.' : 'Jira 등록과 회의 예약을 마쳤습니다.') + '</p>' +
+      html += '<div class="kh-plan"><p class="kh-plan-lead">' + (p.status === 'review' ? '최종 완료 승인하면 Jira에 ' + (pl.epic_key ? '큰틀 ' + esc(pl.epic_key) + '(이미 있음) 아래' : '큰틀 1개' + (pl.epic ? ' (' + esc(pl.epic) + ')' : '') + ',') + ' 작업 ' + pl.tasks.length + '개, 부작업 ' + pl.subtask_count + '개를 만들고 ' + ((pl.meetings || []).length ? '회의 ' + pl.meetings.length + '개를 예약합니다.' : '회의는 잡지 않습니다.') : 'Jira 등록과 회의 예약을 마쳤습니다.') + '</p>' +
         '<table class="kh-plan-table"><thead><tr><th>작업</th><th>기간</th><th>부작업</th></tr></thead><tbody>' + pl.tasks.map(function (t) {
-          return '<tr><td>' + (t.code ? '<span class="kh-chip kh-chip--violet">코드</span> ' : '') + esc(t.summary) + '</td><td>' + esc(md(t.start)) + '~' + esc(md(t.end)) + '</td><td>' + (t.subtasks || '') + '</td></tr>';
+          var done = function (x) { return x.done ? ' <span class="kh-chip kh-chip--green">완료로 등록</span>' : ''; };
+          return '<tr><td>' + (t.code ? '<span class="kh-chip kh-chip--violet">코드</span> ' : '') + esc(t.summary) + done(t) + '</td><td>' + esc(md(t.start)) + '~' + esc(md(t.end)) + '</td><td>' + (t.subtasks || '') + '</td></tr>' +
+            (t.subs || []).map(function (s) { return '<tr class="kh-plan-sub"><td>└ ' + esc(s.summary) + done(s) + '</td><td>' + esc(md(s.start)) + '~' + esc(md(s.end)) + '</td><td></td></tr>'; }).join('');
         }).join('') + '</tbody></table>' +
         ((pl.meetings || []).length ? '<p class="kh-plan-lead">회의</p><ul class="kh-plan-meet">' + pl.meetings.map(function (m) { return '<li>' + esc(md(m.date)) + ' ' + esc(m.time || '') + ' ' + esc(m.title) + ' (' + (m.minutes || 60) + '분)</li>'; }).join('') + '</ul>' : '') + '</div>';
     }
@@ -826,7 +847,9 @@ APP_BODY = r"""
       if (t.type === 'epic' || (only === 'open' && t.status === 'done')) return;
       if (t.epic_key && epics[t.epic_key]) epics[t.epic_key].tasks.push(t); else loose.push(t);
     });
-    var groups = order.map(function (k) { return epics[k]; }).filter(function (g) { return g.tasks.length || only === 'all' || g.epic.status !== 'done'; });
+    var pick = S.gantt.pick || [];
+    var groups = order.map(function (k) { return epics[k]; }).filter(function (g) {
+      return pick.length ? pick.indexOf(g.epic.key) >= 0 : (g.tasks.length || only === 'all' || g.epic.status !== 'done'); });
     groups.forEach(function (g) {
       var s = g.epic.start, e = g.epic.end;
       g.tasks.forEach(function (t) { if (t.start && (!s || t.start < s)) s = t.start; if (t.end && (!e || t.end > e)) e = t.end; });
@@ -834,7 +857,7 @@ APP_BODY = r"""
       g.late = g.tasks.filter(function (t) { return tone(t) === 'red'; }).length;
     });
     groups.sort(function (a, b) { return (b.late - a.late) || ((a.start || '9') < (b.start || '9') ? -1 : 1); });
-    if (loose.length) groups.push({ epic: { key: '', summary: '큰틀 없음', type: 'epic' }, tasks: loose, start: '', end: '', late: 0, loose: true });
+    if (loose.length && (!pick.length || pick.indexOf('_loose') >= 0)) groups.push({ epic: { key: '', summary: '큰틀 없음', type: 'epic' }, tasks: loose, start: '', end: '', late: 0, loose: true });
     var rows = [];
     groups.forEach(function (g) {
       var id = g.epic.key || '_loose';
@@ -843,8 +866,35 @@ APP_BODY = r"""
     });
     return rows;
   }
+  function loadPick() { try { var v = JSON.parse(localStorage.getItem('khGanttPick') || '[]'); return Array.isArray(v) ? v.filter(function (x) { return typeof x === 'string'; }) : []; } catch (e) { return []; } }
+  function savePick(list) { S.gantt.pick = list; try { localStorage.setItem('khGanttPick', JSON.stringify(list)); } catch (e) {} }
+  function ganttJump(sd, ed, rowId) {
+    var G = S.gantt, a = parseDay(sd) || parseDay(ed), b = parseDay(ed) || a; if (!a) return;
+    var from = diff(a, b) + 1 <= G.span * 0.8 ? addDays(a, -Math.round(G.span * 0.1)) : addDays(b, -Math.round(G.span * 0.7));
+    G.start = addDays(from, -((from.getDay() + 6) % 7));
+    if (rowId) G.open[rowId] = true;
+    render();
+  }
+  function ganttPickSheet() {
+    var items = D().tasks.filter(function (t) { return t.type === 'epic'; }), pick = S.gantt.pick || [];
+    items.sort(function (a, b) { return ((a.status === 'done') - (b.status === 'done')) || String(a.summary).localeCompare(String(b.summary), 'ko'); });
+    if (D().tasks.some(function (t) { return t.type !== 'epic' && !t.epic_key; })) items = items.concat([{ key: '_loose', summary: '큰틀 없음', status: '' }]);
+    var list = items.map(function (e) {
+      return '<label class="kh-pick"><input type="checkbox" value="' + esc(e.key) + '"' + (pick.indexOf(e.key) >= 0 ? ' checked' : '') + '><span>' + esc(e.summary) + '</span>' +
+        (e.key && e.key !== '_loose' ? '<em>' + esc(e.key) + (e.status === 'done' ? ' · 완료' : '') + '</em>' : '') + '</label>';
+    }).join('');
+    sheet('간트', '보고 싶은 큰틀 고르기', '<p class="kh-soft">고른 큰틀만 간트에 보입니다. 아무것도 고르지 않으면 모두 보입니다. 이 기기에 기억합니다.</p><div class="kh-picks" id="gPickList">' + (list || '<p class="kh-empty">큰틀이 없습니다</p>') + '</div>' +
+      '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="button" id="gPickApply">이것만 보기</button><button class="kh-btn" type="button" id="gPickAll">모두 보기</button></div>');
+    $('gPickApply').addEventListener('click', function () {
+      var on = Array.prototype.slice.call($('gPickList').querySelectorAll('input:checked')).map(function (i) { return i.value; });
+      savePick(on); S.gantt.page = 0; closeSheet(); render(); toast(on.length ? '고른 큰틀 ' + on.length + '개만 봅니다' : '모두 봅니다');
+    });
+    $('gPickAll').addEventListener('click', function () { savePick([]); S.gantt.page = 0; closeSheet(); render(); toast('모두 봅니다'); });
+  }
   function renderGantt() {
     var G = S.gantt, span = G.span, td = today();
+    $('gPick').textContent = (G.pick || []).length ? '고른 큰틀 ' + G.pick.length + '개만' : '큰틀 고르기';
+    $('gPick').classList.toggle('kh-btn--primary', !!(G.pick || []).length);
     seg($('gSpan'), [[14, '2주'], [42, '6주'], [91, '3달']].map(function (x) { return [String(x[0]), x[1]]; }), String(span), 'data-gspan');
     seg($('gOnly'), [['open', '진행 중'], ['all', '전체']], G.only, 'data-gonly');
     if (!G.start) {
@@ -874,11 +924,12 @@ APP_BODY = r"""
     G.page = Math.min(Math.max(0, G.page), pages - 1);
     var slice = rows.slice(G.page * per, G.page * per + per);
     var trackPx = rowsEl.clientWidth - (parseFloat(getComputedStyle(body).getPropertyValue('--kh-label')) || 200);
-    function bar(s, e, cls, attr, label) {
+    function bar(s, e, cls, attr, label, rowId) {
       var sd = parseDay(s), ed = parseDay(e) || sd; sd = sd || ed;
       if (!sd) return '<span class="kh-g-nodate">날짜 없음</span>';
-      if (ed < ws) return '<span class="kh-g-out kh-g-out--l">◀ ' + esc(md(ed)) + '</span>';
-      if (sd > we) return '<span class="kh-g-out kh-g-out--r">' + esc(md(sd)) + ' ▶</span>';
+      var jump = ' data-gjump="' + esc((s || e) + '|' + (e || s) + '|' + (rowId || '')) + '" title="' + esc(label + ' 일정으로 이동 (' + md(sd) + '~' + md(ed) + ')') + '"';
+      if (ed < ws) return '<button type="button" class="kh-g-out kh-g-out--l"' + jump + '>◀ ' + esc(md(ed)) + '</button>';
+      if (sd > we) return '<button type="button" class="kh-g-out kh-g-out--r"' + jump + '>' + esc(md(sd)) + ' ▶</button>';
       var a = sd < ws ? ws : sd, b = ed > we ? we : ed;
       return '<button type="button" class="kh-g-bar ' + cls + (sd < ws ? ' is-cut-l' : '') + (ed > we ? ' is-cut-r' : '') + '" ' + attr +
         ' style="--x:' + pct(a) + ';--w:' + ((diff(a, b) + 1) / span * 100).toFixed(3) + '%" title="' + esc(label + ' ' + md(sd) + '~' + md(ed)) + '">' +
@@ -889,7 +940,7 @@ APP_BODY = r"""
         var g = r.g, open = !!S.gantt.open[r.id];
         return '<div class="kh-g-row kh-g-row--epic' + (open ? ' is-open' : '') + '"><button type="button" class="kh-g-label" data-gopen="' + esc(r.id) + '" aria-expanded="' + open + '">' +
           '<svg class="kh-g-caret" viewBox="0 0 16 16" aria-hidden="true"><path d="m6 3 5 5-5 5"/></svg><span>' + esc(g.epic.summary) + '</span><em>' + g.tasks.length + (g.late ? ' · <b>' + g.late + '</b>' : '') + '</em></button>' +
-          '<div class="kh-g-track">' + bar(g.start, g.end, 'kh-g-bar--epic' + (g.late ? ' kh-g-bar--epic-late' : ''), g.epic.key ? 'data-task="' + esc(g.epic.key) + '"' : 'data-gopen="' + esc(r.id) + '"', g.epic.summary) + '</div></div>';
+          '<div class="kh-g-track">' + bar(g.start, g.end, 'kh-g-bar--epic' + (g.late ? ' kh-g-bar--epic-late' : ''), g.epic.key ? 'data-task="' + esc(g.epic.key) + '"' : 'data-gopen="' + esc(r.id) + '"', g.epic.summary, r.id) + '</div></div>';
       }
       var t = r.t;
       return '<div class="kh-g-row kh-g-row--task"><button type="button" class="kh-g-label" data-task="' + esc(t.key) + '"><i class="kh-dot kh-dot--' + tone(t) + '"></i><span>' + esc(t.summary) + '</span><em>' + esc(t.key) + '</em></button>' +
@@ -931,7 +982,8 @@ APP_BODY = r"""
     var kb = function (n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round(n / 1024)) + 'KB'; };
     return '<div class="kh-mfiles"><h4 class="kh-sum-h">첨부 ' + files.length + '개 (PC에 저장됨)</h4><ul>' + files.map(function (f) {
       return '<li><span>' + esc(f.name) + ' <span class="kh-soft">' + kb(f.size || 0) + (f.text ? ' · 내용 검색됨' : '') + '</span></span>' +
-        (MODE === 'pc' ? '<button class="kh-btn" type="button" data-attopen="' + esc(f.id) + '">열기</button>' : '') + '</li>';
+        '<span class="kh-mf-acts">' + (MODE === 'pc' ? '<button class="kh-btn kh-btn--sm" type="button" data-attopen="' + esc(f.id) + '">열기</button>' : '') +
+        fileBtns('a-' + f.id, f.ai, f.view, true, true) + '</span></li>' + (f.ai ? '<li class="kh-mf-ai">' + aiHtml(f.ai, true) + '</li>' : '');
     }).join('') + '</ul>' + (MODE === 'pc' ? '' : '<p class="kh-soft">폰으로 받으려면 텔레그램에 "' + esc(String(files[0].name).replace(/\.[^.]+$/, '').slice(0, 20)) + ' 파일 찾아줘" → "1번 보내줘"</p>') + '</div>';
   }
 
@@ -1135,6 +1187,186 @@ APP_BODY = r"""
         '<span class="kh-row-sub">' + esc(f.folder || SRC[f.source]) + ' · ' + esc(whenLabel(f.modified) || md(f.modified)) + (f.missing ? ' · 원본 없음' : '') + '</span></span><span class="kh-row-side">' + side + '</span></li>';
     });
   }
+  function kbs(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + 'MB' : Math.max(1, Math.round((n || 0) / 1024)) + 'KB'; }
+  function renderMeet() {
+    var list = D().meetings || [];
+    $('meCount').textContent = list.length + '건';
+    $('meList').innerHTML = list.map(function (m) {
+      var sub = [m.recorded, m.length, m.audio ? '녹음 있음' : '', (m.actions || []).length ? '할 일 ' + m.actions.length : ''].filter(Boolean).join(' · ');
+      return '<li class="kh-row" data-meet="' + esc(m.id) + '"><span class="kh-row-main"><span class="kh-row-title">' + esc(m.title) + '</span><span class="kh-row-sub">' + esc(sub) + '</span></span>' +
+        '<span class="kh-row-side">' + (m.filled ? '<span class="kh-chip kh-chip--green">요약됨</span>' : '<span class="kh-chip kh-chip--amber">정리 전</span>') + '</span></li>';
+    }).join('');
+  }
+  function meetSheet(id) {
+    var m = (D().meetings || []).filter(function (x) { return x.id === id; })[0]; if (!m) return;
+    var rows = [['일시', esc(m.recorded) + (m.length ? ' (' + esc(m.length) + ')' : '')]];
+    if (m.place) rows.push(['장소', esc(m.place)]);
+    if (m.attendees) rows.push(['참석자', esc(m.attendees)]);
+    if (m.purpose) rows.push(['목적', esc(m.purpose)]);
+    if (m.audio) rows.push(['녹음', esc(m.audio.name) + ' · ' + kbs(m.audio.size)]);
+    var body = dl(rows);
+    if (MODE === 'pc' && m.audio) body += '<audio class="kh-audio" controls preload="metadata"></audio>';
+    body += '<div class="kh-ai"><h4 class="kh-sum-h">요약</h4>' + (m.summary ? sumHtml(m.summary) : '<p class="kh-soft">아직 정리 전입니다. Claude 작업 시간(평일 08:40·12:40·17:40)에 요약·결정·액션 아이템을 채웁니다.</p>') + '</div>';
+    if (m.decisions) body += '<div class="kh-ai"><h4 class="kh-sum-h">결정 사항</h4>' + sumHtml(m.decisions) + '</div>';
+    if ((m.actions || []).length) body += '<div class="kh-ai"><h4 class="kh-sum-h">액션 아이템</h4><ul class="kh-ai-ul">' + m.actions.map(function (a) {
+      return '<li>' + (a.owner ? '[' + esc(a.owner) + '] ' : '') + esc(a.text) + (a.due ? ' (~' + esc(a.due) + ')' : '') + '</li>'; }).join('') + '</ul></div>';
+    if (m.open && !/^-\s*없음\s*$/.test(m.open)) body += '<div class="kh-ai"><h4 class="kh-sum-h">미결 · 확인 필요</h4>' + sumHtml(m.open) + '</div>';
+    if (m.next) body += '<div class="kh-ai"><h4 class="kh-sum-h">다음 일정</h4>' + sumHtml(m.next) + '</div>';
+    body += '<form class="kh-meet-info" id="meInfoForm" hidden><p class="kh-soft">비워 두면 회의록에서 그 칸을 뺍니다. 요약은 사람이 넣은 칸을 바꾸지 않습니다.</p>' + infoFields('me', m) +
+      '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="submit">저장</button></div></form>';
+    var acts = '';
+    if (MODE === 'pc') acts += '<a class="kh-btn kh-btn--primary" href="/hub/meeting/' + esc(m.id) + '" target="_blank" rel="noopener">회의록 전체 보기 (전사 포함)</a>';
+    else {
+      acts += m.view ? '<a class="kh-btn kh-btn--primary" href="/hub/file/m-' + esc(m.id) + '" target="_blank" rel="noopener">회의록 전체 보기</a><button class="kh-btn kh-btn--sm" type="button" data-fview="m-' + esc(m.id) + '">새로 올리기</button>'
+        : '<button class="kh-btn kh-btn--primary" type="button" data-fview="m-' + esc(m.id) + '">회의록 전체 보기</button>';
+      if (m.audio) acts += '<button class="kh-btn" type="button" data-maudio="m-' + esc(m.id) + '">녹음을 텔레그램으로 받기</button>';
+    }
+    acts += '<button class="kh-btn" type="button" id="meInfoEdit">회의 정보 고치기</button>';
+    sheet('회의', m.title, body + '<div class="kh-actions">' + acts + '</div>');
+    var au = $('khSheetBody').querySelector('.kh-audio');
+    if (au) setTimeout(function () { au.src = '/hub/meeting/' + m.id + '/audio'; }, 340);
+    $('meInfoEdit').addEventListener('click', function () { var f = $('meInfoForm'); f.hidden = !f.hidden; if (!f.hidden) { $('me_title').focus(); f.scrollIntoView({ block: 'nearest' }); } });
+    $('meInfoForm').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var now = infoValues('me'), info = {}, btn = this.querySelector('button[type=submit]');
+      INFO_KEYS.forEach(function (k) { if (now[k] !== (m[k] || '')) info[k] = now[k]; });
+      if (!now.title) { toast('회의 제목은 비울 수 없습니다'); return; }
+      if (!Object.keys(info).length) { toast('바뀐 내용이 없습니다'); return; }
+      btn.disabled = true;
+      api('/api/app/meeting', { id: m.id, act: 'info', info: info }).then(function (res) {
+        btn.disabled = false;
+        if (!res || !res.ok) { toast((res && res.error) || '회의 정보를 바꾸지 못했습니다'); return; }
+        INFO_KEYS.forEach(function (k) { if (k in info) m[k] = info[k]; }); renderMeet(); meetSheet(m.id); toast(res.message || '회의 정보를 고쳤습니다');
+      }).catch(function () { btn.disabled = false; toast('연결할 수 없습니다'); });
+    });
+  }
+  var INFO_KEYS = ['title', 'place', 'attendees', 'purpose'];
+  var INFO_UI = { title: ['회의 제목', 60, '예: 협력사 긴급 회의'], place: ['장소', 80, '예: 2층 회의실, 화상'], attendees: ['참석자', 200, '예: 김성수, 박 과장, 협력사 2명'], purpose: ['목적 · 안건', 200, '예: 납기 지연 대응 협의'] };
+  function infoFields(pre, v) {
+    return INFO_KEYS.map(function (k) { var u = INFO_UI[k];
+      return '<label class="kh-field"><span class="kh-soft">' + u[0] + '</span><input class="kh-input" id="' + pre + '_' + k + '" maxlength="' + u[1] + '" placeholder="' + esc(u[2]) + '" value="' + esc((v && v[k]) || '') + '"></label>'; }).join('');
+  }
+  function infoValues(pre) { var o = {}; INFO_KEYS.forEach(function (k) { var el = $(pre + '_' + k); o[k] = el ? el.value.replace(/\s+/g, ' ').trim() : ''; }); return o; }
+  var REC = null;
+  function recClock() { var s = Math.floor((Date.now() - REC.started) / 1000); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + ('0' + Math.floor(s % 3600 / 60)).slice(-2) + ':' + ('0' + s % 60).slice(-2); }
+  function recUi() {
+    var bar = $('khRec'); bar.hidden = !REC;
+    $('meRec').textContent = REC ? '녹음 중' : '지금 녹음';
+    if (!REC) return;
+    $('khRecText').textContent = (REC.stopping ? '저장 중 ' : '녹음 중 ') + recClock() + (REC.title ? ' · ' + REC.title : '') + (REC.failed > 2 ? ' · PC로 보내는 중 문제가 있습니다' : '');
+    $('khRecStop').disabled = REC.stopping;
+  }
+  function recWarn(ev) { if (REC) { ev.preventDefault(); ev.returnValue = '녹음 중입니다'; return ev.returnValue; } }
+  function recDone(msg) {
+    if (REC) { clearInterval(REC.timer); REC.stream.getTracks().forEach(function (t) { t.stop(); }); }
+    REC = null; window.removeEventListener('beforeunload', recWarn); recUi(); if (msg) toast(msg);
+  }
+  function recPump() {
+    if (!REC || REC.busy) return;
+    if (!REC.queue.length) {
+      if (!REC.stopping || REC.finishing) return;
+      REC.finishing = true;
+      api('/api/meetings/rec', { act: 'finish', id: REC.id, title: REC.title }).then(function (res) {
+        recDone(res && res.ok ? '녹음을 저장했습니다. PC가 받아 적어 회의록을 만듭니다' : ((res && res.error) || '녹음을 저장하지 못했습니다'));
+        if (res && res.ok) setTimeout(load, 3000);
+      }).catch(function () { REC.finishing = false; REC.failed++; setTimeout(recPump, 3000); });
+      return;
+    }
+    REC.busy = true;
+    var rd = new FileReader();
+    rd.onload = function () {
+      var b64 = String(rd.result).split(',')[1] || '';
+      api('/api/meetings/rec', { act: 'chunk', id: REC.id, seq: REC.seq, b64: b64 }).then(function (res) {
+        if (!REC) return;
+        REC.busy = false;
+        if (res && res.ok) { REC.seq = res.seq; REC.queue.shift(); REC.failed = 0; recPump(); }
+        else { REC.failed++; if (res && typeof res.seq === 'number' && res.seq < REC.seq) REC.seq = res.seq; setTimeout(recPump, 3000); }
+      }).catch(function () { if (!REC) return; REC.busy = false; REC.failed++; setTimeout(recPump, 3000); });
+    };
+    rd.readAsDataURL(REC.queue[0]);
+  }
+  function recStartPc(title, info) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || !window.MediaRecorder) { toast('이 브라우저에서는 녹음할 수 없습니다. Chrome에서 허브를 여세요'); return; }
+    var stream = null;
+    navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } }).then(function (st) {
+      stream = st;
+      return api('/api/meetings/rec', { act: 'start', title: title, info: info || {} });
+    }).then(function (res) {
+      if (!res || !res.ok) throw new Error((res && res.error) || '녹음을 시작하지 못했습니다');
+      var mime = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'].filter(function (t) { return MediaRecorder.isTypeSupported(t); })[0];
+      var mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 48000 } : undefined);
+      REC = { id: res.id, mr: mr, stream: stream, seq: 0, queue: [], busy: false, started: Date.now(), title: title, stopping: false, finishing: false, failed: 0 };
+      mr.ondataavailable = function (e) { if (REC && e.data && e.data.size) { REC.queue.push(e.data); recPump(); } };
+      mr.onstop = function () { if (!REC) return; REC.stopping = true; recUi(); recPump(); };
+      mr.start(15000);
+      REC.timer = setInterval(recUi, 1000);
+      window.addEventListener('beforeunload', recWarn);
+      recUi(); closeSheet(); toast('녹음을 시작했습니다. 허브 창을 닫지 마세요');
+    }).catch(function (e) {
+      if (stream) stream.getTracks().forEach(function (t) { t.stop(); });
+      toast(e && e.name === 'NotAllowedError' ? '마이크를 쓸 수 없습니다. 주소창의 마이크 권한을 허용하세요' : e && e.name === 'NotFoundError' ? '이 PC에서 마이크를 찾지 못했습니다' : ((e && e.message) || '녹음을 시작하지 못했습니다'));
+    });
+  }
+  function recStop() { if (REC && !REC.stopping) { REC.stopping = true; recUi(); try { REC.mr.stop(); } catch (e) { recPump(); } } }
+  function recLink(kind, title) {
+    var fall = encodeURIComponent(location.origin + '/?norec=1#meet');
+    location.href = 'intent://' + kind + (kind === 'start' ? '?name=' + encodeURIComponent(title || '회의') : '') + '#Intent;scheme=autoreport-rec;package=com.autoreport.recorder;S.browser_fallback_url=' + fall + ';end';
+  }
+  function recSheet() {
+    if (REC) { recStop(); return; }
+    var pc = MODE === 'pc';
+    sheet('회의', '지금 녹음', '<form id="recForm"><label class="kh-field"><span class="kh-soft">회의 제목</span><input class="kh-input" id="recTitle" maxlength="40" placeholder="예: 협력사 긴급 회의 (안 넣으면 \'회의\')"></label>' +
+      '<details class="kh-rec-more"><summary>장소 · 참석자 · 목적 미리 넣기 (안 넣어도 됩니다)</summary>' + infoFields('rec', null).replace(/<label class="kh-field">.*?<\/label>/, '') + '</details>' +
+      '<p class="kh-soft">' + (pc ? '이 PC의 마이크로 녹음합니다. 끝날 때까지 허브 창을 닫지 마세요. 끝나면 PC가 받아 적어 회의록을 만들고, 요약은 Claude가 채웁니다.'
+        : "폰의 '회의 녹음' 앱이 열려 한 번 더 묻고 녹음합니다. 끝낼 때는 폰 알림의 [녹음 종료]나 아래 [녹음 종료]를 누르세요. 녹음은 PC로 넘어가 회의록이 됩니다.") + '</p>' +
+      '<div class="kh-actions"><button class="kh-btn kh-btn--primary" type="submit">녹음 시작</button>' + (pc ? '' : '<button class="kh-btn" type="button" id="recStopLink">녹음 종료</button>') + '</div></form>');
+    $('recForm').addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var title = $('recTitle').value.replace(/\s+/g, ' ').trim(), more = infoValues('rec'), info = {};
+      ['place', 'attendees', 'purpose'].forEach(function (k) { if (more[k]) info[k] = more[k]; });
+      if (pc) { recStartPc(title, info); return; }
+      closeSheet();
+      var go = function () { recLink('start', title); }, sent = false, done = function () { if (!sent) { sent = true; go(); } };
+      if (!Object.keys(info).length) { go(); return; }
+      api('/api/app/meeting', { act: 'pre', info: Object.assign({ title: title || '회의' }, info) }).then(done, done);
+      setTimeout(done, 2500);
+    });
+    if (!pc) $('recStopLink').addEventListener('click', function () { closeSheet(); recLink('stop'); });
+    $('recTitle').focus();
+  }
+  function sumHtml(t) {
+    var out = [], list = false, rows = [];
+    function flush() { if (list) { out.push('</ul>'); list = false; } if (rows.length) { out.push('<table class="kh-ai-t">' + rows.join('') + '</table>'); rows = []; } }
+    String(t || '').split('\n').forEach(function (ln) {
+      var s = ln.trim();
+      if (/^\|/.test(s)) { if (list) { out.push('</ul>'); list = false; } if (!/^\|[\s:|-]+\|$/.test(s)) rows.push('<tr>' + s.replace(/^\||\|$/g, '').split('|').map(function (c) { return '<td>' + fmt(c.trim()) + '</td>'; }).join('') + '</tr>'); return; }
+      if (rows.length) flush();
+      if (!s || /^#\s/.test(s)) { flush(); return; }
+      var h = /^#{2,4}\s+(.*)$/.exec(s);
+      if (h) { flush(); out.push('<h5 class="kh-ai-h">' + fmt(h[1]) + '</h5>'); return; }
+      var li = /^[-*]\s+(.*)$/.exec(s);
+      if (li) { if (!list) { out.push('<ul class="kh-ai-ul">'); list = true; } out.push('<li>' + fmt(li[1]) + '</li>'); return; }
+      flush(); out.push('<p>' + fmt(s) + '</p>');
+    });
+    flush();
+    return out.join('');
+  }
+  function aiHtml(ai, small) {
+    var a = ai || {}, body = '';
+    if (a.status === 'done') body = small ? '<details><summary>AI 요약 보기</summary>' + sumHtml(a.text) + '</details>' : '<h4 class="kh-sum-h">AI 요약 <span class="kh-soft">Claude · ' + esc(String(a.at || '').replace('T', ' ').slice(5, 16)) + '</span></h4>' + sumHtml(a.text);
+    else if (a.status === 'pending') body = '<p class="kh-soft">AI 요약: Claude가 ' + esc(a.next || '다음 작업 시간') + '쯤 요약합니다. 끝나면 텔레그램으로 알려 드립니다.</p>';
+    else if (a.status === 'failed') body = '<p class="kh-warn">AI 요약을 하지 못했습니다: ' + esc(a.error || '') + '</p>';
+    return body ? '<div class="kh-ai' + (small ? ' kh-ai--sm' : '') + '">' + body + '</div>' : '';
+  }
+  function fileBtns(id, ai, view, canRead, small) {
+    if (!canRead) return '';
+    var st = (ai || {}).status, sm = small ? ' kh-btn--sm' : '';
+    var b = '<button class="kh-btn' + sm + '" type="button" data-fsum="' + esc(id) + '"' + (st === 'pending' ? ' disabled' : '') + '>' + (st === 'pending' ? '요약 대기 중' : st === 'done' ? '다시 요약' : 'AI 요약') + '</button>';
+    if (MODE === 'cloud') b += view ? '<a class="kh-btn' + sm + (small ? '' : ' kh-btn--primary') + '" href="/hub/file/' + encodeURIComponent(id) + '" target="_blank" rel="noopener">폰에서 보기</a>'
+      : '<button class="kh-btn' + sm + (small ? '' : ' kh-btn--primary') + '" type="button" data-fview="' + esc(id) + '">폰에서 보기</button>';
+    return b;
+  }
+
   function fileSheet(id) {
     var f = D().files.filter(function (x) { return x.id === id; })[0]; if (!f) return;
     var rows = [['위치', esc(f.folder || SRC[f.source])], ['수정', esc((f.modified || '').replace('T', ' ').slice(0, 16))]];
@@ -1145,8 +1377,11 @@ APP_BODY = r"""
     if (MODE === 'pc' && f.source === 'registry' && f.doc) acts += '<a class="kh-btn kh-btn--primary" href="/hub/doc/' + encodeURIComponent(f.doc) + '" target="_blank" rel="noopener">내용·히스토리 보기</a>';
     if (MODE === 'pc' && (f.source === 'folder' || (f.source === 'registry' && !f.missing))) acts += '<button class="kh-btn' + (f.source === 'folder' ? ' kh-btn--primary' : '') + '" type="button" data-open="' + esc(f.id) + '">PC에서 열기</button>';
     if (f.cloud_url) acts += '<a class="kh-btn" href="' + esc(f.cloud_url) + '" target="_blank" rel="noopener">클라우드에서 열기</a>';
-    if (MODE === 'cloud' && !f.cloud_url) acts += '<p class="kh-soft">파일은 PC에 있습니다. PC의 킴스 허브에서 열 수 있습니다.</p>';
-    sheet(SRC[f.source], f.title, dl(rows) + '<div class="kh-actions">' + acts + '</div>');
+    var canRead = f.source === 'folder' || (f.source === 'registry' && !f.missing);
+    acts += fileBtns(f.id, f.ai, f.view, canRead);
+    if (MODE === 'cloud' && f.view) acts += '<button class="kh-btn kh-btn--sm" type="button" data-fview="' + esc(f.id) + '">새로 올리기</button>';
+    if (MODE === 'cloud' && !f.cloud_url && !canRead) acts += '<p class="kh-soft">파일은 PC에 있습니다. PC의 킴스 허브에서 열 수 있습니다.</p>';
+    sheet(SRC[f.source], f.title, dl(rows) + aiHtml(f.ai) + '<div class="kh-actions">' + acts + '</div>');
   }
 
   /* ---------- 챗 ---------- */
@@ -1218,7 +1453,7 @@ APP_BODY = r"""
   function closeSheet() { $('khSheet').hidden = true; if (lastFocus && lastFocus.focus) lastFocus.focus(); }
 
   /* ---------- 화면 전환 ---------- */
-  var RENDER = { home: renderHome, tasks: renderTasks, approvals: renderApprovals, projects: renderProjects, leave: renderLeave, dev: renderDev, calendar: renderCalendar, gantt: renderGantt, mail: renderMail, files: renderFiles, chat: chatInit };
+  var RENDER = { home: renderHome, tasks: renderTasks, approvals: renderApprovals, projects: renderProjects, leave: renderLeave, dev: renderDev, calendar: renderCalendar, gantt: renderGantt, mail: renderMail, files: renderFiles, meet: renderMeet, chat: chatInit };
   function route() {
     var v = (location.hash || '#home').slice(1);
     if (VIEWS.indexOf(v) < 0) v = 'home';
@@ -1243,7 +1478,7 @@ APP_BODY = r"""
     return api('/api/app/snapshot').then(function (res) {
       if (!res || res.ok === false) throw new Error(res && res.error || 'snapshot');
       S.data = res; S.data.approvals = res.approvals || []; S.data.prep = res.prep || []; S.data.questions = res.questions || []; S.data.dev = res.dev || [];
-      ['tasks', 'events', 'mails', 'files'].forEach(function (k) { S.data[k] = S.data[k] || []; });
+      ['tasks', 'events', 'mails', 'files', 'meetings'].forEach(function (k) { S.data[k] = S.data[k] || []; });
       S.data.dashboard = S.data.dashboard || { kpis: {} };
       sub(); render();
       if (res.loading) setTimeout(load, 6000);
@@ -1255,8 +1490,23 @@ APP_BODY = r"""
   }
 
   /* ---------- 이벤트 ---------- */
+  /* 문서 보기: Claude 데스크톱 앱 안의 브라우저처럼 새 창이 막힌 곳에서도 열리도록 허브 안에서 연다 (2026-12-17). */
+  var VIEW_RE = /^\/hub\/(?:prep|dev|doc|file|meeting)\//;
+  function openViewer(href, label) {
+    $('khViewerTitle').textContent = label || '문서';
+    $('khViewerOut').setAttribute('href', href);
+    var fr = $('khViewerFrame');
+    fr.onload = function () { try { var d = fr.contentDocument; if (d && d.title) $('khViewerTitle').textContent = d.title; } catch (e) { /* 다른 출처 */ } };
+    fr.src = href;
+    $('khViewer').hidden = false;
+  }
+  function closeViewer() { $('khViewer').hidden = true; $('khViewerFrame').src = 'about:blank'; }
   document.addEventListener('click', function (ev) {
     var t = ev.target, el;
+    if ((el = t.closest('[data-vclose]'))) { closeViewer(); return; }
+    if ((el = t.closest('a[target="_blank"]')) && el.id !== 'khViewerOut' && MODE === 'pc' && VIEW_RE.test(el.getAttribute('href') || '')) {
+      ev.preventDefault(); openViewer(el.getAttribute('href'), el.textContent.trim()); return;
+    }
     if ((el = t.closest('[data-close]'))) { closeSheet(); return; }
     if ((el = t.closest('[data-pg]'))) { var st = stOf(S.view); if (st) { st.page += +el.getAttribute('data-pg'); render(); } return; }
     if ((el = t.closest('[data-tseg]'))) { S.tasks.seg = el.getAttribute('data-tseg'); S.tasks.page = 0; render(); return; }
@@ -1273,6 +1523,7 @@ APP_BODY = r"""
     if ((el = t.closest('[data-gonly]'))) { S.gantt.only = el.getAttribute('data-gonly'); S.gantt.page = 0; render(); return; }
     if ((el = t.closest('[data-g-step]'))) { S.gantt.start = addDays(S.gantt.start || today(), Math.round(S.gantt.span / 2) * +el.getAttribute('data-g-step')); render(); return; }
     if (t.closest('[data-g-today]')) { S.gantt.start = null; render(); return; }
+    if ((el = t.closest('[data-gjump]'))) { var gj = el.getAttribute('data-gjump').split('|'); ganttJump(gj[0], gj[1], gj[2]); return; }
     if ((el = t.closest('[data-gopen]'))) { var id = el.getAttribute('data-gopen'); S.gantt.open[id] = !S.gantt.open[id]; render(); return; }
     if ((el = t.closest('[data-task]'))) { taskSheet(el.getAttribute('data-task')); return; }
     if ((el = t.closest('[data-day]'))) { daySheet(el.getAttribute('data-day')); return; }
@@ -1310,6 +1561,22 @@ APP_BODY = r"""
       render(); return;
     }
     if ((el = t.closest('[data-file]'))) { fileSheet(el.getAttribute('data-file')); return; }
+    if ((el = t.closest('[data-meet]'))) { meetSheet(el.getAttribute('data-meet')); return; }
+    if ((el = t.closest('[data-maudio]'))) {
+      var mab = el; mab.disabled = true;
+      api('/api/app/file', { id: el.getAttribute('data-maudio'), act: 'audio' }).then(function (res) { toast((res && (res.message || res.error)) || '요청하지 못했습니다'); if (!(res && res.ok)) mab.disabled = false; })
+        .catch(function () { mab.disabled = false; toast('연결할 수 없습니다'); });
+      return;
+    }
+    if ((el = t.closest('[data-fsum]')) || (el = t.closest('[data-fview]'))) {
+      var fact = el.hasAttribute('data-fsum') ? 'summary' : 'view', fbtn = el;
+      fbtn.disabled = true;
+      api('/api/app/file', { id: el.getAttribute(fact === 'summary' ? 'data-fsum' : 'data-fview'), act: fact }).then(function (res) {
+        toast((res && (res.message || res.error)) || '맡기지 못했습니다');
+        if (res && res.ok) { if (fact === 'summary') fbtn.textContent = '요약 대기 중'; load(); } else fbtn.disabled = false;
+      }).catch(function (e) { fbtn.disabled = false; toast(e && e.login ? '다시 로그인해 주세요' : '연결할 수 없습니다'); });
+      return;
+    }
     if ((el = t.closest('[data-open]'))) {
       el.disabled = true;
       api('/api/app/open', { id: el.getAttribute('data-open') }).then(function (res) { toast(res.ok ? 'PC에서 열었습니다' : (res.error || '열지 못했습니다')); })
@@ -1406,6 +1673,7 @@ APP_BODY = r"""
     }
   });
   document.addEventListener('keydown', function (ev) {
+    if (ev.key === 'Escape' && !$('khViewer').hidden) { closeViewer(); return; }
     if (ev.key === 'Escape' && !$('khSheet').hidden) { closeSheet(); return; }
     if ($('khSheet').hidden && !/INPUT|TEXTAREA/.test((document.activeElement || {}).tagName || '') && (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight')) {
       var st = stOf(S.view); if (st && 'page' in st) { st.page += ev.key === 'ArrowRight' ? 1 : -1; render(); }
@@ -1432,6 +1700,10 @@ APP_BODY = r"""
     setTimeout(function () { load().then(function () { b.classList.remove('is-spin'); toast(MODE === 'pc' ? 'Jira 일정까지 새로 받았습니다' : '새로 불러왔습니다'); }); }, MODE === 'pc' ? 4000 : 0);
   });
   $('dNew').addEventListener('click', devNewSheet);
+  $('meRec').addEventListener('click', recSheet);
+  $('gPick').addEventListener('click', ganttPickSheet);
+  $('khRecStop').addEventListener('click', recStop);
+  if (/[?&]norec=1/.test(location.search)) { setTimeout(function () { toast("폰에 새 '회의 녹음' 앱이 없습니다. PC 허브에서 USB로 다시 설치하세요"); }, 800); try { history.replaceState(null, '', location.pathname + location.hash); } catch (e) {} }
   $('aScan').addEventListener('click', function () {
     var b = this; b.disabled = true;
     api('/api/prep/scan', {}).then(function () { toast('미리 준비할 일을 찾는 중입니다. 찾은 일은 Claude 예약 작업이 준비합니다'); setTimeout(function () { load().then(function () { b.disabled = false; }); }, 5000); })

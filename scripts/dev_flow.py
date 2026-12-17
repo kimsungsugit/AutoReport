@@ -247,8 +247,11 @@ def plan_preview(item: dict[str, Any]) -> dict[str, Any]:
     plan = _read_json(folder / "plan.json") or {}
     meetings = _read_json(folder / "meetings.json") or []
     tasks = plan.get("tasks") or []
-    return {"epic": next(iter((plan.get("epics") or {}).values()), ""), "tasks": [{"summary": t.get("summary"), "start": t.get("start"), "end": t.get("end"),
-            "subtasks": len(t.get("subtasks") or []), "code": bool(t.get("code"))} for t in tasks][:60],
+    project = load(str((_source(item) or {}).get("dev_id") or "")) or {}
+    return {"epic": next(iter((plan.get("epics") or {}).values()), ""), "epic_key": project.get("epic_key", ""), "tasks": [{"summary": t.get("summary"), "start": t.get("start"), "end": t.get("end"),
+            "subtasks": len(t.get("subtasks") or []), "code": bool(t.get("code")), "done": bool(t.get("done")),
+            "subs": [{"summary": s.get("summary"), "start": s.get("start"), "end": s.get("end"), "done": bool(s.get("done"))}
+                     for s in (t.get("subtasks") or []) if isinstance(s, dict)][:30]} for t in tasks][:60],
             "subtask_count": sum(len(t.get("subtasks") or []) for t in tasks),
             "meetings": [m for m in meetings if isinstance(m, dict)][:12]}
 
@@ -286,13 +289,20 @@ def register_plan(item: dict[str, Any], provider: Any) -> dict[str, Any]:
         return {"ok": False, "error": "계획 형식 오류: " + "; ".join(errors[:3])}
     created = jira_register(plan, provider, project["project_key"], store=PlanRunStore(REPO_ROOT / "reports" / "jira_plan_runs"))
     failed = [c for c in created if not c.get("key")]
+    # 계획서에 이미 끝났다고 적은 작업·부작업("done": true)은 등록하면서 바로 완료로 바꾼다 (2026-12-17 EOL 컨셉 협의).
+    done_names = {t.get("summary") for t in tasks if t.get("done")} | {
+        s.get("summary") for t in tasks for s in (t.get("subtasks") or []) if isinstance(s, dict) and s.get("done")}
+    closed = 0
+    for c in sorted(created, key=lambda c: c.get("kind") != "부작업"):  # 부작업을 먼저 닫아야 작업이 닫힌다
+        if c.get("key") and c.get("summary") in done_names and not c.get("reused"):
+            closed += bool(provider.complete_issue(c["key"], "계획 등록 때 이미 끝난 일 (프로그램 계획서에 완료로 표시)"))
     code_flags = {t.get("summary"): bool(t.get("code")) for t in tasks}
     project["jira"] = [{"key": c["key"], "summary": c["summary"], "kind": c.get("kind", ""), "start": c.get("start", ""), "end": c.get("end", ""),
                         "code": code_flags.get(c["summary"], False) if c.get("kind") == "작업" else False} for c in created if c.get("key")]
     meetings = reserve_meetings(project, _read_json(folder / "meetings.json") or [])
     project["meetings"] = meetings
     save(project)
-    note = f"Jira 큰틀 {epic_key}, 작업·부작업 {len(project['jira'])}건 등록" + (f", 실패 {len(failed)}건" if failed else "") + f", 회의 {sum(1 for m in meetings if m.get('ok'))}건 예약"
+    note = f"Jira 큰틀 {epic_key}, 작업·부작업 {len(project['jira'])}건 등록" + (f", 완료 처리 {closed}건" if closed else "") + (f", 실패 {len(failed)}건" if failed else "") + f", 회의 {sum(1 for m in meetings if m.get('ok'))}건 예약"
     return {"ok": True, "note": note, "epic": epic_key, "failed": len(failed)}
 
 

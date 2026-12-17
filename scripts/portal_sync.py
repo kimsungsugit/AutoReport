@@ -560,9 +560,18 @@ def sync_once(provider_getter: Callable[[], Any] | None = None, last_error: Call
                                              provider=phone_provider)
                 except Exception:
                     pass
-            for dr in (response.get("dev_requests") or [])[:5]:
+            for dr in (response.get("dev_requests") or [])[:20]:
                 try:
-                    if dr.get("type") == "change":
+                    if dr.get("type") == "file":
+                        _sib("file_view").handle_phone(dr, cfg, post)
+                    elif dr.get("type") == "meeting":
+                        mn, info = _sib("meeting_notes"), dr.get("info") if isinstance(dr.get("info"), dict) else {}
+                        res = (mn.add_pending(info, str(dr.get("day") or "")) if dr.get("act") == "pre"
+                               else mn.set_info(str(dr.get("id") or ""), info) if dr.get("act") == "info"
+                               else mn.set_title(str(dr.get("id") or ""), str(dr.get("title") or "")))
+                        if not res.get("ok"):
+                            _sib("prep_work").notify("회의 제목을 바꾸지 못했습니다", str(res.get("error") or ""))
+                    elif dr.get("type") == "change":
                         _sib("dev_flow").request_change(str(dr.get("id") or ""), str(dr.get("text") or ""), via="phone")
                     elif dr.get("type") == "stage":
                         _sib("dev_flow").restart_stage(str(dr.get("id") or ""), str(dr.get("stage") or ""), via="phone")
@@ -571,6 +580,10 @@ def sync_once(provider_getter: Callable[[], Any] | None = None, last_error: Call
                                                 start=str(dr.get("start") or ""), via="phone")
                 except Exception as exc:
                     _sib("prep_work").notify("새 개발 요청 처리 못 함", f"{dr.get('name') or dr.get('id') or ''}: {str(exc)[:200]}")
+            try:
+                _sib("file_view").poll()
+            except Exception:
+                pass
             answered = answer_questions(cfg, response.get("questions") or [], post)
             phone = take_phone_items(cfg, response, post)
             summary = {
